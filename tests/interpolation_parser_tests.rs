@@ -1,4 +1,4 @@
-use astravon_dsl::ast::nodes::{Expression, StringSegment};
+use astravon_dsl::ast::nodes::{BinaryOperator, Expression, Statement, StringSegment};
 use astravon_dsl::lexer::tokenizer::Lexer;
 use astravon_dsl::parser::grammar;
 
@@ -8,14 +8,31 @@ fn test_parse_simple_interpolation() {
     let tokens = Lexer::tokenize(source).unwrap();
     let expression = grammar::parse_expression(tokens).unwrap();
 
-    assert_eq!(
-        expression,
-        Expression::InterpolatedString(vec![
-            StringSegment::Text("Hello ".to_string()),
-            StringSegment::Expression(Expression::Identifier("name".to_string())),
-            StringSegment::Text("!".to_string()),
-        ])
-    );
+    match expression {
+        Expression::InterpolatedString(segments) => {
+            assert_eq!(segments.len(), 3);
+
+            assert!(matches!(
+                &segments[0].node,
+                StringSegment::Text(text) if text == "Hello "
+            ));
+
+            assert!(matches!(
+                &segments[1].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Identifier(name) if name == "name"
+                    )
+            ));
+
+            assert!(matches!(
+                &segments[2].node,
+                StringSegment::Text(text) if text == "!"
+            ));
+        }
+        other => panic!("Expected interpolated string, found {:?}", other),
+    }
 }
 
 #[test]
@@ -24,17 +41,31 @@ fn test_parse_interpolation_with_arithmetic() {
     let tokens = Lexer::tokenize(source).unwrap();
     let expression = grammar::parse_expression(tokens).unwrap();
 
-    assert_eq!(
-        expression,
-        Expression::InterpolatedString(vec![
-            StringSegment::Text("Result: ".to_string()),
-            StringSegment::Expression(Expression::Binary {
-                left: Box::new(Expression::IntegerLiteral(20)),
-                operator: astravon_dsl::ast::nodes::BinaryOperator::Add,
-                right: Box::new(Expression::IntegerLiteral(22)),
-            }),
-        ])
-    );
+    match expression {
+        Expression::InterpolatedString(segments) => {
+            assert_eq!(segments.len(), 2);
+
+            assert!(matches!(
+                &segments[0].node,
+                StringSegment::Text(text) if text == "Result: "
+            ));
+
+            assert!(matches!(
+                &segments[1].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Binary {
+                            left,
+                            operator: BinaryOperator::Add,
+                            right,
+                        } if matches!(&left.node, Expression::IntegerLiteral(20))
+                            && matches!(&right.node, Expression::IntegerLiteral(22))
+                    )
+            ));
+        }
+        other => panic!("Expected interpolated string, found {:?}", other),
+    }
 }
 
 #[test]
@@ -43,15 +74,40 @@ fn test_parse_multiple_interpolations() {
     let tokens = Lexer::tokenize(source).unwrap();
     let expression = grammar::parse_expression(tokens).unwrap();
 
-    assert_eq!(
-        expression,
-        Expression::InterpolatedString(vec![
-            StringSegment::Expression(Expression::Identifier("name".to_string())),
-            StringSegment::Text(" is ".to_string()),
-            StringSegment::Expression(Expression::Identifier("age".to_string())),
-            StringSegment::Text(" years old.".to_string()),
-        ])
-    );
+    match expression {
+        Expression::InterpolatedString(segments) => {
+            assert_eq!(segments.len(), 4);
+
+            assert!(matches!(
+                &segments[0].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Identifier(name) if name == "name"
+                    )
+            ));
+
+            assert!(matches!(
+                &segments[1].node,
+                StringSegment::Text(text) if text == " is "
+            ));
+
+            assert!(matches!(
+                &segments[2].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Identifier(name) if name == "age"
+                    )
+            ));
+
+            assert!(matches!(
+                &segments[3].node,
+                StringSegment::Text(text) if text == " years old."
+            ));
+        }
+        other => panic!("Expected interpolated string, found {:?}", other),
+    }
 }
 
 #[test]
@@ -66,8 +122,13 @@ fn test_parse_interpolation_inside_print_statement() {
 
     assert_eq!(program.statements.len(), 2);
 
-    match &program.statements[1] {
-        astravon_dsl::ast::nodes::Statement::Print(Expression::InterpolatedString(_)) => {}
+    match &program.statements[1].node {
+        Statement::Print(expression) => {
+            assert!(matches!(
+                &expression.node,
+                Expression::InterpolatedString(_)
+            ));
+        }
         other => panic!("Expected interpolated print statement, found {:?}", other),
     }
 }
@@ -83,17 +144,25 @@ fn test_parse_simple_interpolated_string() {
         Expression::InterpolatedString(segments) => {
             assert_eq!(segments.len(), 3);
 
-            assert_eq!(segments[0], StringSegment::Text("Hello ".to_string()));
-
             assert!(matches!(
-                segments[1],
-                StringSegment::Expression(Expression::Identifier(ref name))
-                    if name == "name"
+                &segments[0].node,
+                StringSegment::Text(text) if text == "Hello "
             ));
 
-            assert_eq!(segments[2], StringSegment::Text("!".to_string()));
-        }
+            assert!(matches!(
+                &segments[1].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Identifier(name) if name == "name"
+                    )
+            ));
 
+            assert!(matches!(
+                &segments[2].node,
+                StringSegment::Text(text) if text == "!"
+            ));
+        }
         other => panic!("Expected interpolated string, got {:?}", other),
     }
 }
@@ -108,11 +177,17 @@ fn test_parse_arithmetic_interpolation() {
     match expression {
         Expression::InterpolatedString(segments) => {
             assert!(matches!(
-                segments[1],
-                StringSegment::Expression(Expression::Binary { .. })
+                &segments[1].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Binary {
+                            operator: BinaryOperator::Add,
+                            ..
+                        }
+                    )
             ));
         }
-
         other => panic!("Expected interpolated string, got {:?}", other),
     }
 }
@@ -127,11 +202,17 @@ fn test_parse_interpolation_with_parentheses() {
     match expression {
         Expression::InterpolatedString(segments) => {
             assert!(matches!(
-                segments[1],
-                StringSegment::Expression(Expression::Binary { .. })
+                &segments[1].node,
+                StringSegment::Expression(inner)
+                    if matches!(
+                        &inner.node,
+                        Expression::Binary {
+                            operator: BinaryOperator::Multiply,
+                            ..
+                        }
+                    )
             ));
         }
-
         other => panic!("Expected interpolated string, got {:?}", other),
     }
 }

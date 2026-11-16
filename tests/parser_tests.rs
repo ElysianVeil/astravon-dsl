@@ -32,7 +32,7 @@ fn test_operator_precedence() {
             ..
         } => {
             assert!(matches!(
-                *right,
+                right.node,
                 Expression::Binary {
                     operator: BinaryOperator::Multiply,
                     ..

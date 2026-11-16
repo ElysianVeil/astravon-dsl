@@ -1,18 +1,56 @@
 // src/parser/grammar.rs
 
 use crate::ast::nodes::{
-    BinaryOperator, Expression, MatchArm, MatchPattern, Parameter, Program, Statement,
-    StringSegment, TypeAnnotation, UnaryOperator,
+    BinaryOperator, EnumVariant, Expression, MatchArm, MatchPattern, Parameter, Program, Spanned,
+    SpannedEnumVariant, SpannedExpression, SpannedMatchArm, SpannedMatchPattern, SpannedParameter,
+    SpannedStatement, SpannedStructField, SpannedStructFieldInitializer, SpannedTypeAnnotation,
+    Statement, StringSegment, StructField, StructFieldInitializer, TypeAnnotation, UnaryOperator,
 };
 
 use crate::lexer::tokenizer::{Lexer, StringPart, Token, TokenKind};
 use crate::parser::{ParseResult, ParserError};
+use crate::source::{SourceLocation, SourceSpan};
 
-type TokenStream = std::iter::Peekable<std::vec::IntoIter<Token>>;
+#[derive(Clone)]
+struct TokenStream {
+    inner: std::iter::Peekable<std::vec::IntoIter<Token>>,
+    last_span: Option<SourceSpan>,
+}
+
+impl TokenStream {
+    fn new(tokens: Vec<Token>) -> Self {
+        Self {
+            inner: tokens.into_iter().peekable(),
+            last_span: None,
+        }
+    }
+
+    fn next(&mut self) -> Option<Token> {
+        let token = self.inner.next();
+
+        if let Some(token) = &token {
+            self.last_span = Some(token.span);
+        }
+
+        token
+    }
+
+    fn peek(&mut self) -> Option<&Token> {
+        self.inner.peek()
+    }
+
+    fn last_span(&self) -> Option<SourceSpan> {
+        self.last_span
+    }
+}
+
+fn combine_spans(start: SourceSpan, end: SourceSpan) -> SourceSpan {
+    SourceSpan::new(start.start, end.end)
+}
 
 /// Parse an entire Astravon program.
 pub fn parse_program(tokens: Vec<Token>) -> ParseResult<Program> {
-    let mut tokens = tokens.into_iter().peekable();
+    let mut tokens = TokenStream::new(tokens);
     let mut statements = Vec::new();
 
     skip_statement_separators(&mut tokens);
@@ -30,9 +68,13 @@ pub fn parse_program(tokens: Vec<Token>) -> ParseResult<Program> {
     Ok(Program { statements })
 }
 
-/// Parse a standalone expression.
 pub fn parse_expression(tokens: Vec<Token>) -> ParseResult<Expression> {
-    let mut tokens = tokens.into_iter().peekable();
+    Ok(parse_expression_spanned(tokens)?.node)
+}
+
+/// Parse a standalone expression.
+fn parse_expression_spanned(tokens: Vec<Token>) -> ParseResult<SpannedExpression> {
+    let mut tokens = TokenStream::new(tokens);
 
     skip_statement_separators(&mut tokens);
 
@@ -44,8 +86,10 @@ pub fn parse_expression(tokens: Vec<Token>) -> ParseResult<Expression> {
         tokens.peek().map(|token| &token.kind),
         Some(TokenKind::Eof) | None
     ) {
-        return Err(ParserError::UnexpectedToken(
-            "Unexpected tokens after expression".into(),
+        return Err(unexpected_peek(
+            &mut tokens,
+            Some("end of expression".into()),
+            Some("standalone expression".into()),
         ));
     }
 
@@ -53,61 +97,126 @@ pub fn parse_expression(tokens: Vec<Token>) -> ParseResult<Expression> {
 }
 
 /// Parse one statement.
-fn parse_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
-    let token = tokens
-        .next()
-        .ok_or_else(|| ParserError::UnexpectedToken("Unexpected end of input".into()))?;
+fn parse_statement(tokens: &mut TokenStream) -> ParseResult<SpannedStatement> {
+    let token = match tokens.next() {
+        Some(token) => token,
+        None => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("statement".into()),
+                Some("statement declaration".into()),
+            ));
+        }
+    };
 
-    match token.kind {
-        TokenKind::Let => parse_let_statement(tokens),
+    let statement_span = token.span;
+
+    let statement = match token.kind {
+        TokenKind::Let => parse_let_statement(tokens)?,
 
         TokenKind::Print => {
             let expression = parse_expression_bp(tokens, 0)?;
-            Ok(Statement::Print(expression))
+
+            Statement::Print(expression)
         }
 
-        TokenKind::Fn => parse_function_statement(tokens),
+        TokenKind::Fn => parse_function_statement(tokens)?,
 
-        TokenKind::Return => parse_return_statement(tokens),
+        TokenKind::Struct => parse_struct_statement(tokens)?,
 
-        TokenKind::If => parse_if_statement(tokens),
+        TokenKind::Enum => parse_enum_statement(tokens)?,
 
-        TokenKind::While => parse_while_statement(tokens),
+        TokenKind::Return => parse_return_statement(tokens)?,
 
-        TokenKind::For => parse_for_statement(tokens),
+        TokenKind::If => parse_if_statement(tokens)?,
 
-        TokenKind::Break => Ok(Statement::Break),
+        TokenKind::While => parse_while_statement(tokens)?,
 
-        TokenKind::Continue => Ok(Statement::Continue),
+        TokenKind::For => parse_for_statement(tokens)?,
 
-        TokenKind::Identifier(name) => match tokens.peek().map(|token| &token.kind) {
-            Some(TokenKind::Operator(operator)) if operator == "=" => {
-                tokens.next();
+        TokenKind::Break => Statement::Break,
 
-                let value = parse_expression_bp(tokens, 0)?;
+        TokenKind::Continue => Statement::Continue,
 
-                Ok(Statement::Assignment { name, value })
-            }
+        // Allow standalone match expressions.
+        TokenKind::Match => {
+            let expression = parse_match_expression(tokens)?;
 
-            _ => {
-                let expression =
-                    parse_expression_bp_from_left(Expression::Identifier(name), tokens, 0)?;
+            let expression_end = tokens.last_span().unwrap_or(statement_span);
 
-                match expression {
-                    Expression::Call { .. } => Ok(Statement::Expression(expression)),
+            Statement::Expression(Spanned::new(
+                expression,
+                combine_spans(statement_span, expression_end),
+            ))
+        }
 
-                    _ => Err(ParserError::UnexpectedToken(
-                        "Only function calls are allowed as standalone expressions".into(),
-                    )),
+        TokenKind::Identifier(name) => {
+            let expression = parse_expression_bp_from_left(
+                Spanned::new(Expression::Identifier(name), statement_span),
+                tokens,
+                0,
+            )?;
+
+            match tokens.peek().map(|token| &token.kind) {
+                Some(TokenKind::Operator(operator)) if operator == "=" => {
+                    tokens.next();
+
+                    skip_newlines(tokens);
+
+                    let value = parse_expression_bp(tokens, 0)?;
+
+                    match &expression.node {
+                        Expression::Identifier(name) => Statement::Assignment {
+                            name: name.clone(),
+                            value,
+                        },
+
+                        Expression::Index { .. } => Statement::IndexAssignment {
+                            target: expression,
+                            value,
+                        },
+
+                        Expression::FieldAccess { .. } => Statement::FieldAssignment {
+                            target: expression,
+                            value,
+                        },
+
+                        _ => {
+                            return Err(ParserError::InvalidAssignmentTarget {
+                                span: expression.span,
+                            });
+                        }
+                    }
                 }
-            }
-        },
 
-        other => Err(ParserError::UnexpectedToken(format!(
-            "Unexpected token at statement start: {:?}",
-            other
-        ))),
-    }
+                _ => match &expression.node {
+                    Expression::Call { .. } => Statement::Expression(expression),
+
+                    _ => {
+                        return Err(ParserError::InvalidStandaloneExpression {
+                            span: expression.span,
+                        });
+                    }
+                },
+            }
+        }
+
+        other => {
+            return Err(unexpected_kind(
+                &other,
+                Some("statement".into()),
+                Some("statement declaration".into()),
+                statement_span,
+            ));
+        }
+    };
+
+    let statement_end = tokens.last_span().unwrap_or(statement_span);
+
+    Ok(Spanned::new(
+        statement,
+        combine_spans(statement_span, statement_end),
+    ))
 }
 
 /// Parse a function declaration:
@@ -122,16 +231,18 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
             ..
         }) => name,
 
-        _ => {
-            return Err(ParserError::UnexpectedToken(
-                "Expected function name after 'fn'".into(),
+        other => {
+            return Err(unexpected_token(
+                other,
+                Some("function name".into()),
+                Some("function declaration".into()),
             ));
         }
     };
 
     expect_symbol(tokens, '(')?;
 
-    let mut parameters = Vec::new();
+    let mut parameters: Vec<SpannedParameter> = Vec::new();
 
     skip_newlines(tokens);
 
@@ -140,40 +251,35 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
         Some(TokenKind::Symbol(')'))
     ) {
         loop {
-            let parameter_name = match tokens.next() {
+            let (parameter_name, parameter_span) = match tokens.next() {
                 Some(Token {
                     kind: TokenKind::Identifier(name),
+                    span,
                     ..
-                }) => name,
+                }) => (name, span),
 
-                _ => {
-                    return Err(ParserError::UnexpectedToken(
-                        "Expected parameter name".into(),
+                other => {
+                    return Err(unexpected_token(
+                        other,
+                        Some("parameter name".into()),
+                        Some("function declaration".into()),
                     ));
                 }
             };
 
             expect_symbol(tokens, ':')?;
 
-            let type_name = match tokens.next() {
-                Some(Token {
-                    kind: TokenKind::Identifier(name),
-                    ..
-                }) => name,
+            let annotation = parse_type_annotation(tokens)?;
 
-                _ => {
-                    return Err(ParserError::UnexpectedToken(
-                        "Expected parameter type".into(),
-                    ));
-                }
-            };
+            let parameter_span = combine_spans(parameter_span, annotation.span);
 
-            let type_annotation = parse_type_annotation(&type_name)?;
-
-            parameters.push(Parameter {
-                name: parameter_name,
-                type_annotation,
-            });
+            parameters.push(Spanned::new(
+                Parameter {
+                    name: parameter_name,
+                    type_annotation: annotation,
+                },
+                parameter_span,
+            ));
 
             skip_newlines(tokens);
 
@@ -185,11 +291,12 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
 
                 Some(TokenKind::Symbol(')')) => break,
 
-                other => {
-                    return Err(ParserError::UnexpectedToken(format!(
-                        "Expected ',' or ')' after function parameter, found {:?}",
-                        other
-                    )));
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("',' or ')' after function parameter".into()),
+                        Some("function declaration".into()),
+                    ));
                 }
             }
         }
@@ -208,27 +315,16 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
                     ..
                 }) if operator == ">" => {}
 
-                _ => {
-                    return Err(ParserError::UnexpectedToken(
-                        "Expected '>' after '-' in return type".into(),
+                other => {
+                    return Err(unexpected_token(
+                        other,
+                        Some("'>' after '-'".into()),
+                        Some("function return type".into()),
                     ));
                 }
             }
 
-            let type_name = match tokens.next() {
-                Some(Token {
-                    kind: TokenKind::Identifier(name),
-                    ..
-                }) => name,
-
-                _ => {
-                    return Err(ParserError::UnexpectedToken(
-                        "Expected return type after '->'".into(),
-                    ));
-                }
-            };
-
-            Some(parse_type_annotation(&type_name)?)
+            Some(parse_type_annotation(tokens)?)
         }
 
         _ => None,
@@ -244,8 +340,331 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
     })
 }
 
+/// Parse a struct declaration.
+///
+/// Example:
+///
+/// struct Person {
+///     name: String,
+///     age: Int,
+///     active: Bool
+/// }
+fn parse_struct_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
+    let name = match tokens.next() {
+        Some(Token {
+            kind: TokenKind::Identifier(name),
+            ..
+        }) => name,
+
+        other => {
+            return Err(unexpected_token(
+                other,
+                Some("struct name".into()),
+                Some("struct declaration".into()),
+            ));
+        }
+    };
+
+    skip_newlines(tokens);
+    expect_symbol(tokens, '{')?;
+
+    let mut fields: Vec<SpannedStructField> = Vec::new();
+
+    skip_newlines(tokens);
+
+    while !matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol('}'))
+    ) {
+        let (field_name, field_span) = match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                span,
+                ..
+            }) => (name, span),
+
+            other => {
+                return Err(unexpected_token(
+                    other,
+                    Some("field name".into()),
+                    Some("struct declaration".into()),
+                ));
+            }
+        };
+
+        expect_symbol(tokens, ':')?;
+
+        let annotation = parse_type_annotation(tokens)?;
+
+        let field_end = annotation.span;
+
+        fields.push(Spanned::new(
+            StructField {
+                name: field_name,
+                type_annotation: annotation,
+            },
+            combine_spans(field_span, field_end),
+        ));
+
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
+                skip_newlines(tokens);
+            }
+
+            Some(TokenKind::Symbol('}')) => break,
+
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or '}' after struct field".into()),
+                    Some("struct declaration".into()),
+                ));
+            }
+        }
+    }
+
+    expect_symbol(tokens, '}')?;
+
+    Ok(Statement::Struct { name, fields })
+}
+
+/// Parse an enum declaration.
+///
+/// Examples:
+///
+/// enum Direction {
+///     North,
+///     South
+/// }
+///
+/// enum Option<T> {
+///     Some(T),
+///     None
+/// }
+///
+/// enum Result<T, E> {
+///     Ok(T),
+///     Err(E)
+/// }
+fn parse_enum_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
+    let name = match tokens.next() {
+        Some(Token {
+            kind: TokenKind::Identifier(name),
+            ..
+        }) => name,
+
+        other => {
+            return Err(unexpected_token(
+                other,
+                Some("enum name".into()),
+                Some("enum declaration".into()),
+            ));
+        }
+    };
+
+    // Parse optional generic type parameters.
+    let mut type_parameters = Vec::new();
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Operator(operator)) if operator == "<"
+    ) {
+        tokens.next();
+
+        if let Some(token) = tokens.peek() {
+            if matches!(
+                &token.kind,
+                TokenKind::Operator(operator) if operator == ">"
+            ) {
+                let span = token.span;
+                tokens.next();
+
+                return Err(ParserError::EmptyGenericParameterList { span });
+            }
+        }
+
+        loop {
+            let (parameter, parameter_span) = match tokens.next() {
+                Some(Token {
+                    kind: TokenKind::Identifier(name),
+                    span,
+                    ..
+                }) => (name, span),
+
+                other => {
+                    return Err(unexpected_token(
+                        other,
+                        Some("generic type parameter".into()),
+                        Some("enum declaration".into()),
+                    ));
+                }
+            };
+
+            if type_parameters.contains(&parameter) {
+                return Err(ParserError::DuplicateGenericTypeParameter {
+                    name: parameter,
+                    span: parameter_span,
+                });
+            }
+
+            type_parameters.push(parameter);
+
+            match tokens.peek().map(|token| &token.kind) {
+                Some(TokenKind::Symbol(',')) => {
+                    tokens.next();
+                }
+
+                Some(TokenKind::Operator(operator)) if operator == ">" => {
+                    tokens.next();
+                    break;
+                }
+
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("',' or '>' in generic enum declaration".into()),
+                        Some("enum declaration".into()),
+                    ));
+                }
+            }
+        }
+    }
+
+    skip_newlines(tokens);
+    expect_symbol(tokens, '{')?;
+
+    let mut variants: Vec<SpannedEnumVariant> = Vec::new();
+
+    skip_newlines(tokens);
+
+    while !matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol('}'))
+    ) {
+        let (variant_name, variant_span) = match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                span,
+                ..
+            }) => (name, span),
+
+            other => {
+                return Err(unexpected_token(
+                    other,
+                    Some("enum variant".into()),
+                    Some("enum declaration".into()),
+                ));
+            }
+        };
+
+        let mut payload: Vec<SpannedTypeAnnotation> = Vec::new();
+
+        // Parse optional variant payload types.
+        if matches!(
+            tokens.peek().map(|token| &token.kind),
+            Some(TokenKind::Symbol('('))
+        ) {
+            tokens.next();
+
+            skip_newlines(tokens);
+
+            if !matches!(
+                tokens.peek().map(|token| &token.kind),
+                Some(TokenKind::Symbol(')'))
+            ) {
+                loop {
+                    let annotation = parse_type_annotation(tokens)?;
+
+                    payload.push(annotation);
+
+                    skip_newlines(tokens);
+
+                    match tokens.peek().map(|token| &token.kind) {
+                        Some(TokenKind::Symbol(',')) => {
+                            tokens.next();
+                            skip_newlines(tokens);
+                        }
+
+                        Some(TokenKind::Symbol(')')) => break,
+
+                        _ => {
+                            return Err(unexpected_peek(
+                                tokens,
+                                Some("',' or ')' in enum variant payload".into()),
+                                Some("enum variant declaration".into()),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            expect_symbol(tokens, ')')?;
+        }
+
+        let variant_end = if payload.is_empty() {
+            variant_span
+        } else {
+            tokens.last_span().unwrap_or(variant_span)
+        };
+
+        variants.push(Spanned::new(
+            EnumVariant {
+                name: variant_name,
+                payload,
+            },
+            combine_spans(variant_span, variant_end),
+        ));
+
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
+                skip_newlines(tokens);
+            }
+
+            Some(TokenKind::Symbol('}')) => break,
+
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or '}' after enum variant".into()),
+                    Some("enum declaration".into()),
+                ));
+            }
+        }
+    }
+
+    let closing_span = match tokens.peek() {
+        Some(token) if token.kind == TokenKind::Symbol('}') => token.span,
+
+        _ => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("'}'".into()),
+                Some("enum declaration".into()),
+            ));
+        }
+    };
+
+    tokens.next();
+
+    if variants.is_empty() {
+        return Err(ParserError::EmptyEnumDeclaration { span: closing_span });
+    }
+
+    Ok(Statement::Enum {
+        name,
+        type_parameters,
+        variants,
+    })
+}
+
 /// Parse a function or other block body.
-fn parse_block(tokens: &mut TokenStream) -> ParseResult<Vec<Statement>> {
+fn parse_block(tokens: &mut TokenStream) -> ParseResult<Vec<SpannedStatement>> {
     expect_symbol(tokens, '{')?;
 
     let mut statements = Vec::new();
@@ -260,8 +679,10 @@ fn parse_block(tokens: &mut TokenStream) -> ParseResult<Vec<Statement>> {
             }
 
             Some(TokenKind::Eof) | None => {
-                return Err(ParserError::UnexpectedToken(
-                    "Unterminated block: expected '}'".into(),
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("'}'".into()),
+                    Some("block".into()),
                 ));
             }
 
@@ -293,6 +714,7 @@ fn parse_return_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
 
     if has_expression {
         let expression = parse_expression_bp(tokens, 0)?;
+
         Ok(Statement::Return(Some(expression)))
     } else {
         Ok(Statement::Return(None))
@@ -337,21 +759,27 @@ fn parse_if_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
             match tokens.peek().map(|token| &token.kind) {
                 // Handle: else if condition { ... }
                 Some(TokenKind::If) => {
-                    tokens.next();
+                    let if_token = tokens.next().unwrap();
 
                     let nested_if = parse_if_statement(tokens)?;
 
-                    Some(vec![nested_if])
+                    let nested_end = tokens.last_span().unwrap_or(if_token.span);
+
+                    Some(vec![Spanned::new(
+                        nested_if,
+                        combine_spans(if_token.span, nested_end),
+                    )])
                 }
 
                 // Handle: else { ... }
                 Some(TokenKind::Symbol('{')) => Some(parse_block(tokens)?),
 
-                other => {
-                    return Err(ParserError::UnexpectedToken(format!(
-                        "Expected 'if' or '{{' after 'else', found {:?}",
-                        other
-                    )));
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("'if' or '{' after 'else'".into()),
+                        Some("conditional statement".into()),
+                    ));
                 }
             }
         }
@@ -378,7 +806,6 @@ fn parse_while_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
     // Permit a newline between the condition and opening brace.
     skip_newlines(tokens);
 
-    // Parse the loop body.
     let body = parse_block(tokens)?;
 
     Ok(Statement::While { condition, body })
@@ -391,22 +818,46 @@ fn parse_while_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
 /// }
 fn parse_for_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
     let variable = match tokens.next() {
-        Some(token) => match token.kind {
-            TokenKind::Identifier(name) => name,
-            _ => {
-                return Err(ParserError::UnexpectedToken(format!("{:?}", token.kind)));
-            }
-        },
+        Some(Token {
+            kind: TokenKind::Identifier(name),
+            ..
+        }) => name,
 
-        None => return Err(ParserError::UnexpectedToken("end of input".to_string())),
+        Some(token) => {
+            return Err(unexpected_token(
+                Some(token),
+                Some("loop variable".into()),
+                Some("for-in statement".into()),
+            ));
+        }
+
+        None => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("loop variable".into()),
+                Some("for-in statement".into()),
+            ));
+        }
     };
 
     match tokens.next() {
         Some(token) if token.kind == TokenKind::In => {}
+
         Some(token) => {
-            return Err(ParserError::UnexpectedToken(format!("{:?}", token.kind)));
+            return Err(unexpected_token(
+                Some(token),
+                Some("'in'".into()),
+                Some("for-in statement".into()),
+            ));
         }
-        None => return Err(ParserError::UnexpectedToken("end of input".to_string())),
+
+        None => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("'in'".into()),
+                Some("for-in statement".into()),
+            ));
+        }
     }
 
     let iterable = parse_expression_bp(tokens, 0)?;
@@ -420,6 +871,29 @@ fn parse_for_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
         iterable,
         body,
     })
+}
+
+/// Parse the result of a match arm.
+///
+/// Match arms can return ordinary expressions or use print directly:
+///
+/// Some(value) => value
+/// None => print "No value"
+fn parse_match_arm_expression(tokens: &mut TokenStream) -> ParseResult<SpannedExpression> {
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Print)
+    ) {
+        let print_token = tokens.next().unwrap();
+
+        let expression = parse_expression_bp(tokens, 0)?;
+
+        let span = combine_spans(print_token.span, expression.span);
+
+        return Ok(Spanned::new(Expression::Print(Box::new(expression)), span));
+    }
+
+    parse_expression_bp(tokens, 0)
 }
 
 /// Parse a match expression.
@@ -439,38 +913,38 @@ fn parse_for_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
 ///     _ => "Other"
 /// }
 fn parse_match_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
-    // Parse the expression being matched.
     let value = parse_expression_bp(tokens, 0)?;
 
     skip_newlines(tokens);
-
-    // Require opening brace.
     expect_symbol(tokens, '{')?;
 
-    let mut arms = Vec::new();
+    let mut arms: Vec<SpannedMatchArm> = Vec::new();
+    let closing_span;
 
     loop {
         skip_newlines(tokens);
 
         match tokens.peek().map(|token| &token.kind) {
             Some(TokenKind::Symbol('}')) => {
-                tokens.next();
+                closing_span = tokens.next().unwrap().span;
                 break;
             }
 
             Some(TokenKind::Eof) | None => {
-                return Err(ParserError::UnexpectedToken(
-                    "Unterminated match expression: expected '}'".into(),
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("'}'".into()),
+                    Some("match expression".into()),
                 ));
             }
 
             _ => {}
         }
 
-        // Parse the pattern, including any OR alternatives.
+        let arm_start = tokens.peek().unwrap().span;
+
         let pattern = parse_match_pattern(tokens)?;
 
-        // Optional guard: pattern if condition
         let guard = if matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::If)) {
             tokens.next();
 
@@ -479,30 +953,33 @@ fn parse_match_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
             None
         };
 
-        // Require the fat-arrow operator.
         match tokens.peek() {
             Some(token) if token.kind == TokenKind::FatArrow => {
                 tokens.next();
             }
 
-            other => {
-                return Err(ParserError::UnexpectedToken(format!(
-                    "Expected '=>' after match pattern and optional guard, found {:?}",
-                    other.map(|token| &token.kind)
-                )));
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("'=>' after match pattern and optional guard".into()),
+                    Some("match arm".into()),
+                ));
             }
         }
 
-        // Parse the expression produced by this arm.
-        let expression = parse_expression_bp(tokens, 0)?;
+        let expression = parse_match_arm_expression(tokens)?;
 
-        arms.push(MatchArm {
-            pattern,
-            guard,
-            expression,
-        });
+        let arm_span = combine_spans(arm_start, expression.span);
 
-        // Consume an optional comma.
+        arms.push(Spanned::new(
+            MatchArm {
+                pattern,
+                guard,
+                expression,
+            },
+            arm_span,
+        ));
+
         if matches!(
             tokens.peek().map(|token| &token.kind),
             Some(TokenKind::Symbol(','))
@@ -512,17 +989,16 @@ fn parse_match_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
             tokens.peek().map(|token| &token.kind),
             Some(TokenKind::Newline) | Some(TokenKind::Symbol('}'))
         ) {
-            return Err(ParserError::UnexpectedToken(format!(
-                "Expected ',', newline, or '}}' after match arm, found {:?}",
-                tokens.peek().map(|token| &token.kind)
-            )));
+            return Err(unexpected_peek(
+                tokens,
+                Some("',', newline, or '}' after match arm".into()),
+                Some("match expression".into()),
+            ));
         }
     }
 
     if arms.is_empty() {
-        return Err(ParserError::UnexpectedToken(
-            "Match expression requires at least one arm".to_string(),
-        ));
+        return Err(ParserError::EmptyMatchExpression { span: closing_span });
     }
 
     Ok(Expression::Match {
@@ -538,13 +1014,13 @@ fn parse_match_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
 /// - Wildcard patterns
 /// - Numeric ranges
 /// - OR patterns
-fn parse_match_pattern(tokens: &mut TokenStream) -> ParseResult<MatchPattern> {
-    let mut alternatives = Vec::new();
 
-    alternatives.push(parse_match_pattern_atom(tokens)?);
+fn parse_match_pattern(tokens: &mut TokenStream) -> ParseResult<SpannedMatchPattern> {
+    let first = parse_match_pattern_atom(tokens)?;
+    let start = first.span;
 
-    // A single | separates OR-pattern alternatives.
-    // Logical || is a separate Operator token.
+    let mut alternatives = vec![first];
+
     while matches!(
         tokens.peek().map(|token| &token.kind),
         Some(TokenKind::Pipe)
@@ -557,16 +1033,81 @@ fn parse_match_pattern(tokens: &mut TokenStream) -> ParseResult<MatchPattern> {
     if alternatives.len() == 1 {
         Ok(alternatives.remove(0))
     } else {
-        Ok(MatchPattern::Or(alternatives))
+        let end = alternatives.last().unwrap().span;
+
+        Ok(Spanned::new(
+            MatchPattern::Or(alternatives),
+            combine_spans(start, end),
+        ))
     }
 }
 
-/// Parse an individual match pattern or range.
-fn parse_match_pattern_atom(tokens: &mut TokenStream) -> ParseResult<MatchPattern> {
-    let token = tokens.next().ok_or_else(|| {
-        ParserError::UnexpectedToken("Expected a match pattern, found end of input".into())
-    })?;
+/// Parse optional payload patterns for an enum variant.
+fn parse_optional_match_payload(tokens: &mut TokenStream) -> ParseResult<Vec<SpannedMatchPattern>> {
+    let mut payload = Vec::new();
 
+    if !matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol('('))
+    ) {
+        return Ok(payload);
+    }
+
+    tokens.next();
+    skip_newlines(tokens);
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol(')'))
+    ) {
+        tokens.next();
+        return Ok(payload);
+    }
+
+    loop {
+        payload.push(parse_match_pattern(tokens)?);
+
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
+                skip_newlines(tokens);
+            }
+            Some(TokenKind::Symbol(')')) => break,
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or ')' in enum match payload".into()),
+                    Some("enum match payload".into()),
+                ));
+            }
+        }
+    }
+
+    expect_symbol(tokens, ')')?;
+
+    Ok(payload)
+}
+
+/// Parse an individual match pattern or range.
+fn parse_match_pattern_atom(tokens: &mut TokenStream) -> ParseResult<SpannedMatchPattern> {
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Eof) | None
+    ) {
+        return Err(unexpected_peek(
+            tokens,
+            Some("match pattern".into()),
+            Some("match arm".into()),
+        ));
+    }
+
+    let token = tokens
+        .next()
+        .expect("non-EOF token was checked before consumption");
+
+    let pattern_start = token.span;
     let pattern = match token.kind {
         TokenKind::Integer(value) => MatchPattern::Int(value),
 
@@ -582,62 +1123,242 @@ fn parse_match_pattern_atom(tokens: &mut TokenStream) -> ParseResult<MatchPatter
 
         TokenKind::Identifier(name) if name == "_" => MatchPattern::Wildcard,
 
+        TokenKind::Identifier(name) => {
+            match tokens.peek().map(|token| &token.kind) {
+                // Qualified enum pattern: Direction.North
+                Some(TokenKind::Dot) => {
+                    tokens.next();
+
+                    let variant_token = match tokens.next() {
+                        Some(Token {
+                            kind: TokenKind::Identifier(variant),
+                            span,
+                            ..
+                        }) => (variant, span),
+
+                        other => {
+                            return Err(unexpected_token(
+                                other,
+                                Some("enum variant after '.'".into()),
+                                Some("qualified enum match pattern".into()),
+                            ));
+                        }
+                    };
+
+                    let payload = parse_optional_match_payload(tokens)?;
+
+                    MatchPattern::EnumVariant {
+                        enum_name: Some(name),
+                        variant: variant_token.0,
+                        payload,
+                    }
+                }
+
+                // Unqualified payload variant: Some(number)
+                Some(TokenKind::Symbol('(')) => {
+                    let payload = parse_optional_match_payload(tokens)?;
+
+                    MatchPattern::EnumVariant {
+                        enum_name: None,
+                        variant: name,
+                        payload,
+                    }
+                }
+
+                // Ordinary identifier binding
+                _ => MatchPattern::Binding(name),
+            }
+        }
+
         other => {
-            return Err(ParserError::UnexpectedToken(format!(
-                "Invalid match pattern: {:?}",
-                other
-            )));
+            return Err(ParserError::InvalidMatchPattern {
+                found: format!("{:?}", other),
+                span: pattern_start,
+            });
         }
     };
 
-    // Check whether this pattern starts a numeric range.
     let inclusive = match tokens.peek().map(|token| &token.kind) {
         Some(TokenKind::Range) => {
             tokens.next();
             Some(false)
         }
-
         Some(TokenKind::RangeInclusive) => {
             tokens.next();
             Some(true)
         }
-
         _ => None,
     };
 
     let Some(inclusive) = inclusive else {
-        return Ok(pattern);
+        let pattern_end = tokens.last_span().unwrap_or(pattern_start);
+
+        return Ok(Spanned::new(
+            pattern,
+            combine_spans(pattern_start, pattern_end),
+        ));
     };
 
     // Only numeric literals can define range boundaries.
     if !matches!(&pattern, MatchPattern::Int(_) | MatchPattern::Float(_)) {
-        return Err(ParserError::UnexpectedToken(
-            "Range patterns require numeric boundaries".into(),
-        ));
+        return Err(ParserError::InvalidRangePattern {
+            reason: "Range patterns require numeric boundaries".into(),
+            span: pattern_start,
+        });
     }
 
-    let end_token = tokens.next().ok_or_else(|| {
-        ParserError::UnexpectedToken("Expected range endpoint, found end of input".into())
-    })?;
+    let end_token = match tokens.peek() {
+        Some(token) => {
+            if !matches!(&token.kind, TokenKind::Integer(_) | TokenKind::Float(_)) {
+                return Err(ParserError::InvalidRangePattern {
+                    reason: format!("Expected numeric range endpoint, found {:?}", token.kind),
+                    span: token.span,
+                });
+            }
 
-    let end = match end_token.kind {
-        TokenKind::Integer(value) => MatchPattern::Int(value),
-
-        TokenKind::Float(value) => MatchPattern::Float(value),
-
-        other => {
-            return Err(ParserError::UnexpectedToken(format!(
-                "Expected numeric range endpoint, found {:?}",
-                other
-            )));
+            tokens.next().expect("peeked token must be available")
+        }
+        None => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("numeric range endpoint".into()),
+                Some("range pattern".into()),
+            ));
         }
     };
 
-    Ok(MatchPattern::Range {
-        start: Box::new(pattern),
-        end: Box::new(end),
-        inclusive,
-    })
+    let range_end_span = end_token.span;
+
+    let end = match end_token.kind {
+        TokenKind::Integer(value) => MatchPattern::Int(value),
+        TokenKind::Float(value) => MatchPattern::Float(value),
+        _ => unreachable!("range endpoint was validated before consumption"),
+    };
+
+    let range_span = combine_spans(pattern_start, range_end_span);
+
+    Ok(Spanned::new(
+        MatchPattern::Range {
+            start: Box::new(Spanned::new(pattern, pattern_start)),
+            end: Box::new(Spanned::new(end, range_end_span)),
+            inclusive,
+        },
+        range_span,
+    ))
+}
+
+/// Parse a brace collection.
+///
+/// Examples:
+/// {}
+/// {"Ada": 36}
+/// {"Ada": 36, "Grace": 85}
+/// {1, 2, 3}
+/// {1, 2, 3,}
+/// {1}
+/// {true, false}
+fn parse_brace_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
+    skip_newlines(tokens);
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol('}'))
+    ) {
+        tokens.next();
+        return Ok(Expression::Map(Vec::new()));
+    }
+
+    let first = parse_expression_bp(tokens, 0)?;
+
+    skip_newlines(tokens);
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol(':'))
+    ) {
+        let mut entries = Vec::new();
+
+        expect_symbol(tokens, ':')?;
+        skip_newlines(tokens);
+
+        let first_value = parse_expression_bp(tokens, 0)?;
+        entries.push((first, first_value));
+
+        loop {
+            skip_newlines(tokens);
+
+            match tokens.peek().map(|token| &token.kind) {
+                Some(TokenKind::Symbol(',')) => {
+                    tokens.next();
+                    skip_newlines(tokens);
+
+                    if matches!(
+                        tokens.peek().map(|token| &token.kind),
+                        Some(TokenKind::Symbol('}'))
+                    ) {
+                        tokens.next();
+                        break;
+                    }
+                }
+                Some(TokenKind::Symbol('}')) => {
+                    tokens.next();
+                    break;
+                }
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("',' or '}' after map entry".into()),
+                        Some("map literal".into()),
+                    ));
+                }
+            }
+
+            let key = parse_expression_bp(tokens, 0)?;
+            expect_symbol(tokens, ':')?;
+            skip_newlines(tokens);
+
+            let value = parse_expression_bp(tokens, 0)?;
+            entries.push((key, value));
+        }
+
+        return Ok(Expression::Map(entries));
+    }
+
+    let mut elements = vec![first];
+
+    loop {
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
+                skip_newlines(tokens);
+
+                if matches!(
+                    tokens.peek().map(|token| &token.kind),
+                    Some(TokenKind::Symbol('}'))
+                ) {
+                    tokens.next();
+                    break;
+                }
+
+                elements.push(parse_expression_bp(tokens, 0)?);
+            }
+            Some(TokenKind::Symbol('}')) => {
+                tokens.next();
+                break;
+            }
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or '}' after set element".into()),
+                    Some("set literal".into()),
+                ));
+            }
+        }
+    }
+
+    Ok(Expression::Set(elements))
 }
 
 /// Parse an array literal.
@@ -647,49 +1368,46 @@ fn parse_match_pattern_atom(tokens: &mut TokenStream) -> ParseResult<MatchPatter
 /// ["Ada", "Grace", "Alan"]
 /// [true, false]
 fn parse_array_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
-    let mut elements = Vec::new();
+    let mut elements: Vec<SpannedExpression> = Vec::new();
 
     skip_newlines(tokens);
 
-    // Empty arrays are syntactically valid.
-    // Semantic analysis will reject them until type annotations
-    // for empty arrays are supported.
-    if let Some(token) = tokens.peek() {
-        if token.kind == TokenKind::RightBracket {
-            tokens.next();
-
-            return Ok(Expression::Array(elements));
-        }
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::RightBracket)
+    ) {
+        tokens.next();
+        return Ok(Expression::Array(elements));
     }
 
     loop {
-        let element = parse_expression_bp(tokens, 0)?;
-        elements.push(element);
+        elements.push(parse_expression_bp(tokens, 0)?);
 
         skip_newlines(tokens);
 
-        match tokens.next() {
-            Some(token) if token.kind == TokenKind::Symbol(',') => {
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
                 skip_newlines(tokens);
 
-                if let Some(next) = tokens.peek() {
-                    if next.kind == TokenKind::RightBracket {
-                        tokens.next();
-                        break;
-                    }
+                if matches!(
+                    tokens.peek().map(|token| &token.kind),
+                    Some(TokenKind::RightBracket)
+                ) {
+                    tokens.next();
+                    break;
                 }
             }
-
-            Some(token) if token.kind == TokenKind::RightBracket => {
+            Some(TokenKind::RightBracket) => {
+                tokens.next();
                 break;
             }
-
-            Some(token) => {
-                return Err(ParserError::UnexpectedToken(format!("{:?}", token.kind)));
-            }
-
-            None => {
-                return Err(ParserError::UnexpectedToken("end of input".to_string()));
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or ']' after array element".into()),
+                    Some("array literal".into()),
+                ));
             }
         }
     }
@@ -697,19 +1415,97 @@ fn parse_array_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
     Ok(Expression::Array(elements))
 }
 
+/// Parse a tuple literal.
+///
+/// Examples:
+/// ()
+/// (10,)
+/// (10, 20)
+/// ("Ada", 36, true)
+/// ("Ada", (36, "Engineer"))
+
+fn parse_tuple_or_parenthesized_expression(tokens: &mut TokenStream) -> ParseResult<Expression> {
+    skip_newlines(tokens);
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol(')'))
+    ) {
+        tokens.next();
+        return Ok(Expression::Tuple(Vec::new()));
+    }
+
+    let first = parse_expression_bp(tokens, 0)?;
+
+    skip_newlines(tokens);
+
+    if !matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol(','))
+    ) {
+        expect_symbol(tokens, ')')?;
+        return Ok(first.node);
+    }
+
+    let mut elements = vec![first];
+
+    loop {
+        expect_symbol(tokens, ',')?;
+        skip_newlines(tokens);
+
+        if matches!(
+            tokens.peek().map(|token| &token.kind),
+            Some(TokenKind::Symbol(')'))
+        ) {
+            tokens.next();
+            break;
+        }
+
+        elements.push(parse_expression_bp(tokens, 0)?);
+
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {}
+            Some(TokenKind::Symbol(')')) => {
+                tokens.next();
+                break;
+            }
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or ')' after tuple element".into()),
+                    Some("tuple literal".into()),
+                ));
+            }
+        }
+    }
+
+    Ok(Expression::Tuple(elements))
+}
+
 /// Parse:
 /// let name = expression
 /// let name: Type = expression
 fn parse_let_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
-    let name = match tokens.next() {
+    let name = match tokens.peek() {
         Some(Token {
-            kind: TokenKind::Identifier(name),
+            kind: TokenKind::Identifier(_),
             ..
-        }) => name,
+        }) => match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                ..
+            }) => name,
+
+            _ => unreachable!("identifier was validated before consumption"),
+        },
 
         _ => {
-            return Err(ParserError::UnexpectedToken(
-                "Expected identifier after 'let'".into(),
+            return Err(unexpected_peek(
+                tokens,
+                Some("identifier after 'let'".into()),
+                Some("variable declaration".into()),
             ));
         }
     };
@@ -718,39 +1514,46 @@ fn parse_let_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
         Some(TokenKind::Symbol(':')) => {
             tokens.next();
 
-            let type_name = match tokens.next() {
-                Some(Token {
-                    kind: TokenKind::Identifier(name),
-                    ..
-                }) => name,
-
-                _ => {
-                    return Err(ParserError::UnexpectedToken(
-                        "Expected type name after ':'".into(),
-                    ));
-                }
-            };
-
-            Some(parse_type_annotation(&type_name)?)
+            Some(parse_type_annotation(tokens)?)
         }
 
         _ => None,
     };
 
-    match tokens.next() {
+    match tokens.peek() {
         Some(Token {
             kind: TokenKind::Operator(operator),
             ..
-        }) if operator == "=" => {}
+        }) if operator == "=" => {
+            tokens.next();
+        }
 
         _ => {
-            return Err(ParserError::UnexpectedToken(
-                "Expected '=' in variable declaration".into(),
+            return Err(unexpected_peek(
+                tokens,
+                Some("'=' in variable declaration".into()),
+                Some("variable declaration".into()),
             ));
         }
     }
 
-    let initializer = parse_expression_bp(tokens, 0)?;
+    // Allow the initializer to begin on the next line.
+    skip_newlines(tokens);
+
+    let mut initializer = parse_expression_bp(tokens, 0)?;
+
+    // Resolve the empty brace collection using its declared type.
+    if matches!(
+        type_annotation.as_ref().map(|annotation| &annotation.node),
+        Some(TypeAnnotation::Set(_))
+    ) {
+        if matches!(
+            &initializer.node,
+            Expression::Map(entries) if entries.is_empty()
+        ) {
+            initializer.node = Expression::Set(Vec::new());
+        }
+    }
 
     Ok(Statement::Let {
         name,
@@ -759,25 +1562,285 @@ fn parse_let_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
     })
 }
 
-/// Convert a type name into its AST representation.
-fn parse_type_annotation(name: &str) -> ParseResult<TypeAnnotation> {
-    match name {
-        "Int" => Ok(TypeAnnotation::Int),
-        "Float" => Ok(TypeAnnotation::Float),
-        "Bool" => Ok(TypeAnnotation::Bool),
-        "Char" => Ok(TypeAnnotation::Char),
-        "String" => Ok(TypeAnnotation::String),
-        "Null" => Ok(TypeAnnotation::Null),
+/// Parse a type annotation.
+///
+/// Supported types:
+/// Int
+/// Float
+/// Bool
+/// Char
+/// String
+/// Null
+/// [Int]
+/// [[Float]]
+/// ()
+/// (Int, String)
+/// (Int, [Float], Bool)
+fn parse_type_annotation(tokens: &mut TokenStream) -> ParseResult<SpannedTypeAnnotation> {
+    let start = match tokens.peek() {
+        Some(token) => token.span,
+        None => {
+            return Err(unexpected_peek(
+                tokens,
+                Some("type annotation".into()),
+                Some("type annotation".into()),
+            ));
+        }
+    };
 
-        _ => Err(ParserError::UnexpectedToken(format!(
-            "Unknown type annotation: {}",
-            name
-        ))),
-    }
+    let annotation = match tokens.peek().map(|token| &token.kind) {
+        // Tuple type: (), (Int, String), (Int, [Float])
+        Some(TokenKind::Symbol('(')) => {
+            tokens.next();
+
+            let mut element_types = Vec::new();
+
+            skip_newlines(tokens);
+
+            // Empty tuple
+            if matches!(
+                tokens.peek().map(|token| &token.kind),
+                Some(TokenKind::Symbol(')'))
+            ) {
+                tokens.next();
+                TypeAnnotation::Tuple(element_types)
+            } else {
+                loop {
+                    element_types.push(parse_type_annotation(tokens)?);
+
+                    skip_newlines(tokens);
+
+                    match tokens.peek().map(|token| &token.kind) {
+                        Some(TokenKind::Symbol(',')) => {
+                            tokens.next();
+                            skip_newlines(tokens);
+
+                            // Allow a trailing comma.
+                            if matches!(
+                                tokens.peek().map(|token| &token.kind),
+                                Some(TokenKind::Symbol(')'))
+                            ) {
+                                tokens.next();
+                                break;
+                            }
+                        }
+
+                        Some(TokenKind::Symbol(')')) => {
+                            tokens.next();
+                            break;
+                        }
+
+                        _ => {
+                            return Err(unexpected_peek(
+                                tokens,
+                                Some("',' or ')' in tuple type".into()),
+                                Some("tuple type".into()),
+                            ));
+                        }
+                    }
+                }
+
+                TypeAnnotation::Tuple(element_types)
+            }
+        }
+
+        // Array type: [Int], [[Float]]
+        Some(TokenKind::LeftBracket) => {
+            tokens.next();
+
+            if matches!(
+                tokens.peek().map(|token| &token.kind),
+                Some(TokenKind::RightBracket)
+            ) {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("array element type".into()),
+                    Some("array type".into()),
+                ));
+            }
+
+            let element_type = parse_type_annotation(tokens)?;
+
+            match tokens.peek().map(|token| &token.kind) {
+                Some(TokenKind::RightBracket) => {
+                    tokens.next();
+                }
+
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("']' after array element type".into()),
+                        Some("array type".into()),
+                    ));
+                }
+            }
+
+            TypeAnnotation::Array(Box::new(element_type))
+        }
+
+        // Primitive and named types
+        Some(TokenKind::Identifier(_)) => {
+            let name = match tokens.next() {
+                Some(Token {
+                    kind: TokenKind::Identifier(name),
+                    ..
+                }) => name,
+
+                _ => unreachable!(),
+            };
+
+            match name.as_str() {
+                "Int" => TypeAnnotation::Int,
+                "Float" => TypeAnnotation::Float,
+                "Bool" => TypeAnnotation::Bool,
+                "Char" => TypeAnnotation::Char,
+                "String" => TypeAnnotation::String,
+                "Null" => TypeAnnotation::Null,
+
+                // Map<K, V>
+                "Map" => {
+                    expect_operator_in_context(tokens, "<", "Map type")?;
+
+                    if matches!(
+                        tokens.peek().map(|token| &token.kind),
+                        Some(TokenKind::Operator(operator)) if operator == ">"
+                    ) {
+                        return Err(unexpected_peek(
+                            tokens,
+                            Some("Map key type".into()),
+                            Some("Map type".into()),
+                        ));
+                    }
+
+                    let key_type = parse_type_annotation(tokens)?;
+
+                    expect_symbol_in_context(tokens, ',', "Map type")?;
+
+                    if matches!(
+                        tokens.peek().map(|token| &token.kind),
+                        Some(TokenKind::Operator(operator)) if operator == ">"
+                    ) {
+                        return Err(unexpected_peek(
+                            tokens,
+                            Some("Map value type".into()),
+                            Some("Map type".into()),
+                        ));
+                    }
+
+                    let value_type = parse_type_annotation(tokens)?;
+
+                    expect_operator_in_context(tokens, ">", "Map type")?;
+
+                    TypeAnnotation::Map(Box::new(key_type), Box::new(value_type))
+                }
+
+                // Set<T>
+                "Set" => {
+                    expect_operator_in_context(tokens, "<", "Set type")?;
+
+                    if matches!(
+                        tokens.peek().map(|token| &token.kind),
+                        Some(TokenKind::Operator(operator)) if operator == ">"
+                    ) {
+                        return Err(unexpected_peek(
+                            tokens,
+                            Some("Set element type".into()),
+                            Some("Set type".into()),
+                        ));
+                    }
+
+                    let element_type = parse_type_annotation(tokens)?;
+
+                    expect_operator_in_context(tokens, ">", "Set type")?;
+
+                    TypeAnnotation::Set(Box::new(element_type))
+                }
+
+                _ => {
+                    if matches!(
+                        tokens.peek().map(|token| &token.kind),
+                        Some(TokenKind::Operator(operator)) if operator == "<"
+                    ) {
+                        tokens.next();
+
+                        if matches!(
+                            tokens.peek().map(|token| &token.kind),
+                            Some(TokenKind::Operator(operator)) if operator == ">"
+                        ) {
+                            return Err(unexpected_peek(
+                                tokens,
+                                Some("generic type argument".into()),
+                                Some("generic type".into()),
+                            ));
+                        }
+
+                        let mut arguments = Vec::new();
+
+                        loop {
+                            arguments.push(parse_type_annotation(tokens)?);
+
+                            match tokens.peek().map(|token| &token.kind) {
+                                Some(TokenKind::Symbol(',')) => {
+                                    tokens.next();
+                                }
+
+                                Some(TokenKind::Operator(operator)) if operator == ">" => {
+                                    tokens.next();
+                                    break;
+                                }
+
+                                _ => {
+                                    return Err(unexpected_peek(
+                                        tokens,
+                                        Some("',' or '>' in generic type".into()),
+                                        Some("generic type".into()),
+                                    ));
+                                }
+                            }
+                        }
+
+                        TypeAnnotation::Generic { name, arguments }
+                    } else {
+                        TypeAnnotation::Named(name)
+                    }
+                }
+            }
+        }
+
+        _ => {
+            let Some(token) = tokens.peek() else {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("type annotation".into()),
+                    Some("type annotation".into()),
+                ));
+            };
+
+            if matches!(&token.kind, TokenKind::Eof) {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("type annotation".into()),
+                    Some("type annotation".into()),
+                ));
+            }
+
+            return Err(ParserError::InvalidTypeAnnotation {
+                found: format!("{:?}", token.kind),
+                span: token.span,
+            });
+        }
+    };
+
+    let end = tokens.last_span().unwrap_or(start);
+
+    Ok(Spanned::new(annotation, combine_spans(start, end)))
 }
 
 /// Pratt-style expression parser.
-fn parse_expression_bp(tokens: &mut TokenStream, min_precedence: u8) -> ParseResult<Expression> {
+fn parse_expression_bp(
+    tokens: &mut TokenStream,
+    min_precedence: u8,
+) -> ParseResult<SpannedExpression> {
     let left = parse_prefix(tokens)?;
 
     parse_expression_bp_from_left(left, tokens, min_precedence)
@@ -785,23 +1848,144 @@ fn parse_expression_bp(tokens: &mut TokenStream, min_precedence: u8) -> ParseRes
 
 /// Continue parsing an expression from an existing left-hand expression.
 fn parse_expression_bp_from_left(
-    mut left: Expression,
+    mut left: SpannedExpression,
     tokens: &mut TokenStream,
     min_precedence: u8,
-) -> ParseResult<Expression> {
+) -> ParseResult<SpannedExpression> {
     loop {
+        // Tuple indexing and record field access.
+        if matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::Dot)) {
+            tokens.next();
+
+            match tokens.peek() {
+                Some(Token {
+                    kind: TokenKind::Integer(value),
+                    span,
+                    ..
+                }) => {
+                    let value = *value;
+                    let index_span = *span;
+
+                    tokens.next();
+
+                    let index = usize::try_from(value)
+                        .map_err(|_| ParserError::InvalidTupleIndex { span: index_span })?;
+
+                    let expression_span = combine_spans(left.span, index_span);
+
+                    left = Spanned::new(
+                        Expression::TupleIndex {
+                            tuple: Box::new(left),
+                            index,
+                        },
+                        expression_span,
+                    );
+                }
+
+                Some(Token {
+                    kind: TokenKind::Identifier(_),
+                    ..
+                }) => {
+                    let (field, field_span) = match tokens.next() {
+                        Some(Token {
+                            kind: TokenKind::Identifier(field),
+                            span,
+                            ..
+                        }) => (field, span),
+
+                        _ => unreachable!("field identifier was validated before consumption"),
+                    };
+
+                    let expression_span = combine_spans(left.span, field_span);
+
+                    left = Spanned::new(
+                        Expression::FieldAccess {
+                            object: Box::new(left),
+                            field,
+                        },
+                        expression_span,
+                    );
+                }
+
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("tuple index or field name after '.'".into()),
+                        Some("tuple field access".into()),
+                    ));
+                }
+            }
+
+            continue;
+        }
+
+        // Collection indexing has higher precedence than binary operators.
+        if matches!(
+            tokens.peek().map(|token| &token.kind),
+            Some(TokenKind::LeftBracket)
+        ) {
+            tokens.next();
+
+            let index = parse_expression_bp(tokens, 0)?;
+
+            let closing_span = match tokens.next() {
+                Some(Token {
+                    kind: TokenKind::RightBracket,
+                    span,
+                    ..
+                }) => span,
+
+                Some(token) => {
+                    return Err(unexpected_token(
+                        Some(token),
+                        Some("']' after array index".into()),
+                        Some("array indexing".into()),
+                    ));
+                }
+
+                None => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("']' after array index".into()),
+                        Some("array indexing".into()),
+                    ));
+                }
+            };
+
+            let expression_span = combine_spans(left.span, closing_span);
+
+            left = Spanned::new(
+                Expression::Index {
+                    collection: Box::new(left),
+                    index: Box::new(index),
+                },
+                expression_span,
+            );
+
+            continue;
+        }
+
         // Function calls have higher precedence than binary operators.
         if matches!(
             tokens.peek().map(|token| &token.kind),
             Some(TokenKind::Symbol('('))
         ) {
-            if let Expression::Identifier(name) = left {
-                left = parse_function_call(name, tokens)?;
+            if let Some(name) = expression_to_call_name(&left.node) {
+                let call_start = left.span;
+
+                let call = parse_function_call(name, tokens)?;
+
+                let call_end = tokens.last_span().unwrap_or(call_start);
+
+                left = Spanned::new(call, combine_spans(call_start, call_end));
+
                 continue;
             } else {
-                return Err(ParserError::UnexpectedToken(
-                    "Only named functions can be called".into(),
-                ));
+                let token = tokens
+                    .peek()
+                    .expect("call target check requires the opening parenthesis");
+
+                return Err(ParserError::InvalidCallTarget { span: token.span });
             }
         }
 
@@ -826,23 +2010,49 @@ fn parse_expression_bp_from_left(
 
         let right = parse_expression_bp(tokens, precedence + 1)?;
 
-        left = Expression::Binary {
-            left: Box::new(left),
-            operator: binary_operator,
-            right: Box::new(right),
-        };
+        let expression_span = combine_spans(left.span, right.span);
+
+        left = Spanned::new(
+            Expression::Binary {
+                left: Box::new(left),
+                operator: binary_operator,
+                right: Box::new(right),
+            },
+            expression_span,
+        );
     }
 
     Ok(left)
 }
 
+/// Resolve an identifier or qualified identifier into a callable name.
+///
+/// Examples:
+/// add             -> "add"
+/// Option.Some     -> "Option.Some"
+/// Result.Ok       -> "Result.Ok"
+
+fn expression_to_call_name(expression: &Expression) -> Option<String> {
+    match expression {
+        Expression::Identifier(name) => Some(name.clone()),
+
+        Expression::FieldAccess { object, field } => {
+            let object_name = expression_to_call_name(&object.node)?;
+            Some(format!("{}.{}", object_name, field))
+        }
+
+        _ => None,
+    }
+}
+
 /// Parse a function call:
 ///
 /// add(10, 20)
-fn parse_function_call(name: String, tokens: &mut TokenStream) -> ParseResult<Expression> {
-    expect_symbol(tokens, '(')?;
 
-    let mut arguments = Vec::new();
+fn parse_function_call(name: String, tokens: &mut TokenStream) -> ParseResult<Expression> {
+    expect_symbol_in_context(tokens, '(', "function call")?;
+
+    let mut arguments: Vec<SpannedExpression> = Vec::new();
 
     skip_newlines(tokens);
 
@@ -851,8 +2061,7 @@ fn parse_function_call(name: String, tokens: &mut TokenStream) -> ParseResult<Ex
         Some(TokenKind::Symbol(')'))
     ) {
         loop {
-            let argument = parse_expression_bp(tokens, 0)?;
-            arguments.push(argument);
+            arguments.push(parse_expression_bp(tokens, 0)?);
 
             skip_newlines(tokens);
 
@@ -861,45 +2070,59 @@ fn parse_function_call(name: String, tokens: &mut TokenStream) -> ParseResult<Ex
                     tokens.next();
                     skip_newlines(tokens);
                 }
-
                 Some(TokenKind::Symbol(')')) => break,
-
-                other => {
-                    return Err(ParserError::UnexpectedToken(format!(
-                        "Expected ',' or ')' after function argument, found {:?}",
-                        other
-                    )));
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("',' or ')' after function argument".into()),
+                        Some("function call".into()),
+                    ));
                 }
             }
         }
     }
 
-    expect_symbol(tokens, ')')?;
+    expect_symbol_in_context(tokens, ')', "function call")?;
 
     Ok(Expression::Call { name, arguments })
 }
 
 /// Convert lexer interpolation segments into AST string segments.
+
 fn parse_interpolated_string(parts: Vec<StringPart>) -> ParseResult<Expression> {
     let mut segments = Vec::with_capacity(parts.len());
 
     for part in parts {
         match part {
             StringPart::Text(text) => {
-                segments.push(StringSegment::Text(text));
+                segments.push(Spanned::new(
+                    StringSegment::Text(text),
+                    SourceSpan::point(SourceLocation::new(1, 1)),
+                ));
             }
 
             StringPart::Expression(source) => {
                 let tokens = Lexer::tokenize(&source).map_err(|error| {
-                    ParserError::UnexpectedToken(format!(
-                        "Invalid interpolation expression '{}': {}",
-                        source, error
-                    ))
+                    ParserError::InvalidInterpolationExpression {
+                        source: source.clone(),
+                        message: error.to_string(),
+                        span: error.span(),
+                    }
                 })?;
 
-                let expression = parse_expression(tokens)?;
+                let expression = parse_expression_spanned(tokens).map_err(|error| {
+                    ParserError::InvalidInterpolationExpression {
+                        source: source.clone(),
+                        message: error.to_string(),
+                        span: error
+                            .span()
+                            .unwrap_or_else(|| SourceSpan::point(SourceLocation::new(1, 1))),
+                    }
+                })?;
 
-                segments.push(StringSegment::Expression(expression));
+                let span = expression.span;
+
+                segments.push(Spanned::new(StringSegment::Expression(expression), span));
             }
         }
     }
@@ -907,65 +2130,210 @@ fn parse_interpolated_string(parts: Vec<StringPart>) -> ParseResult<Expression> 
     Ok(Expression::InterpolatedString(segments))
 }
 
+/// Determine whether an identifier followed by '{' begins a struct literal.
+///
+/// A non-empty struct literal must begin with a named field followed by ':'.
+/// This prevents match-expression bodies from being mistaken for struct literals.
+fn is_struct_literal(tokens: &mut TokenStream) -> bool {
+    let mut lookahead = tokens.clone();
+
+    // The next token must be '{'.
+    if !matches!(
+        lookahead.next().map(|token| token.kind),
+        Some(TokenKind::Symbol('{'))
+    ) {
+        return false;
+    }
+
+    // Ignore newlines inside the opening brace.
+    while matches!(
+        lookahead.peek().map(|token| &token.kind),
+        Some(TokenKind::Newline)
+    ) {
+        lookahead.next();
+    }
+
+    // A named field must begin with Identifier followed by ':'.
+    matches!(
+        (lookahead.next(), lookahead.next()),
+        (
+            Some(Token {
+                kind: TokenKind::Identifier(_),
+                ..
+            }),
+            Some(Token {
+                kind: TokenKind::Symbol(':'),
+                ..
+            })
+        )
+    )
+}
+
+/// Parse a named record construction.
+///
+/// Example:
+///
+/// Person {
+///     name: "Ada",
+///     age: 36
+/// }
+
+fn parse_struct_literal(name: String, tokens: &mut TokenStream) -> ParseResult<Expression> {
+    expect_symbol(tokens, '{')?;
+
+    let mut fields: Vec<SpannedStructFieldInitializer> = Vec::new();
+
+    skip_newlines(tokens);
+
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Symbol('}'))
+    ) {
+        tokens.next();
+        return Ok(Expression::StructLiteral { name, fields });
+    }
+
+    loop {
+        let field_token = tokens.peek().cloned();
+
+        let field_name = match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                ..
+            }) => name,
+            other => {
+                return Err(unexpected_token(
+                    other,
+                    Some("field name".into()),
+                    Some("record construction".into()),
+                ));
+            }
+        };
+
+        let field_start = field_token
+            .map(|token| token.span)
+            .unwrap_or_else(|| tokens.last_span().unwrap());
+
+        expect_symbol(tokens, ':')?;
+        skip_newlines(tokens);
+
+        let value = parse_expression_bp(tokens, 0)?;
+        let field_span = combine_spans(field_start, value.span);
+
+        fields.push(Spanned::new(
+            StructFieldInitializer {
+                name: field_name,
+                value,
+            },
+            field_span,
+        ));
+
+        skip_newlines(tokens);
+
+        match tokens.peek().map(|token| &token.kind) {
+            Some(TokenKind::Symbol(',')) => {
+                tokens.next();
+                skip_newlines(tokens);
+            }
+            Some(TokenKind::Symbol('}')) => break,
+            _ => {
+                return Err(unexpected_peek(
+                    tokens,
+                    Some("',' or '}' after record field".into()),
+                    Some("record construction".into()),
+                ));
+            }
+        }
+    }
+
+    expect_symbol(tokens, '}')?;
+
+    Ok(Expression::StructLiteral { name, fields })
+}
+
 /// Parse unary expressions and primary expressions.
-fn parse_prefix(tokens: &mut TokenStream) -> ParseResult<Expression> {
-    let token = tokens.next().ok_or_else(|| {
-        ParserError::UnexpectedToken("Expected expression, found end of input".into())
-    })?;
+fn parse_prefix(tokens: &mut TokenStream) -> ParseResult<SpannedExpression> {
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Eof) | None
+    ) {
+        return Err(unexpected_peek(
+            tokens,
+            Some("expression".into()),
+            Some("expression".into()),
+        ));
+    }
 
-    match token.kind {
-        TokenKind::Integer(value) => Ok(Expression::IntegerLiteral(value)),
+    let token = tokens
+        .next()
+        .expect("non-EOF token was checked before consumption");
 
-        TokenKind::Float(value) => Ok(Expression::FloatLiteral(value)),
+    let start = token.span;
 
-        TokenKind::StringLiteral(value) => Ok(Expression::StringLiteral(value)),
+    let expression = match token.kind {
+        TokenKind::Integer(value) => Expression::IntegerLiteral(value),
 
-        TokenKind::CharacterLiteral(value) => Ok(Expression::CharacterLiteral(value)),
+        TokenKind::Float(value) => Expression::FloatLiteral(value),
 
-        TokenKind::InterpolatedString(parts) => parse_interpolated_string(parts),
+        TokenKind::StringLiteral(value) => Expression::StringLiteral(value),
 
-        TokenKind::True => Ok(Expression::BooleanLiteral(true)),
+        TokenKind::CharacterLiteral(value) => Expression::CharacterLiteral(value),
 
-        TokenKind::False => Ok(Expression::BooleanLiteral(false)),
+        TokenKind::InterpolatedString(parts) => parse_interpolated_string(parts)?,
 
-        TokenKind::Null => Ok(Expression::NullLiteral),
+        TokenKind::True => Expression::BooleanLiteral(true),
 
-        TokenKind::Identifier(name) => Ok(Expression::Identifier(name)),
+        TokenKind::False => Expression::BooleanLiteral(false),
+
+        TokenKind::Null => Expression::NullLiteral,
+
+        TokenKind::Identifier(name) => {
+            if is_struct_literal(tokens) {
+                parse_struct_literal(name, tokens)?
+            } else {
+                Expression::Identifier(name)
+            }
+        }
 
         TokenKind::Operator(operator) if operator == "-" => {
             let operand = parse_expression_bp(tokens, 7)?;
 
-            Ok(Expression::Unary {
+            Expression::Unary {
                 operator: UnaryOperator::Negate,
                 operand: Box::new(operand),
-            })
+            }
         }
 
         TokenKind::Operator(operator) if operator == "!" => {
             let operand = parse_expression_bp(tokens, 7)?;
 
-            Ok(Expression::Unary {
+            Expression::Unary {
                 operator: UnaryOperator::Not,
                 operand: Box::new(operand),
-            })
+            }
         }
 
-        TokenKind::Symbol('(') => {
-            let expression = parse_expression_bp(tokens, 0)?;
+        TokenKind::Symbol('(') => parse_tuple_or_parenthesized_expression(tokens)?,
 
-            expect_symbol(tokens, ')')?;
+        TokenKind::LeftBracket => parse_array_expression(tokens)?,
 
-            Ok(expression)
+        TokenKind::Symbol('{') => parse_brace_expression(tokens)?,
+
+        TokenKind::Match => parse_match_expression(tokens)?,
+
+        other => {
+            return Err(unexpected_kind(
+                &other,
+                Some("expression".into()),
+                Some("expression".into()),
+                start,
+            ));
         }
+    };
 
-        TokenKind::LeftBracket => parse_array_expression(tokens),
-        TokenKind::Match => parse_match_expression(tokens),
+    let end = tokens.last_span().unwrap_or(start);
 
-        other => Err(ParserError::UnexpectedToken(format!(
-            "Expected expression, found {:?}",
-            other
-        ))),
-    }
+    Ok(Spanned::new(expression, combine_spans(start, end)))
 }
 
 /// Convert an operator into its AST representation and precedence.
@@ -993,6 +2361,99 @@ fn get_binary_operator(operator: &str) -> Option<(BinaryOperator, u8)> {
     }
 }
 
+/// Construct a parser error using the span of the unexpected token.
+fn unexpected_token(
+    token: Option<Token>,
+    expected: Option<String>,
+    context: Option<String>,
+) -> ParserError {
+    match token {
+        Some(token) => {
+            if matches!(&token.kind, TokenKind::Eof) {
+                ParserError::UnexpectedEof {
+                    expected,
+                    context,
+                    span: token.span,
+                }
+            } else {
+                ParserError::UnexpectedTokenAt {
+                    found: format!("{:?}", token.kind),
+                    expected,
+                    context,
+                    span: token.span,
+                }
+            }
+        }
+
+        // Retain compatibility for streams that end without an EOF token.
+        None => ParserError::EndOfInput,
+    }
+}
+
+/// Construct an error for an unexpected token kind at a known span.
+fn unexpected_kind(
+    kind: &TokenKind,
+    expected: Option<String>,
+    context: Option<String>,
+    span: SourceSpan,
+) -> ParserError {
+    ParserError::UnexpectedTokenAt {
+        found: format!("{:?}", kind),
+        expected,
+        context,
+        span,
+    }
+}
+
+/// Construct an error from the next token without consuming it.
+fn unexpected_peek(
+    tokens: &mut TokenStream,
+    expected: Option<String>,
+    context: Option<String>,
+) -> ParserError {
+    unexpected_token(tokens.peek().cloned(), expected, context)
+}
+
+/// Require a punctuation symbol while preserving the unexpected token.
+fn expect_symbol_in_context(
+    tokens: &mut TokenStream,
+    expected: char,
+    context: &str,
+) -> ParseResult<()> {
+    match tokens.peek().map(|token| &token.kind) {
+        Some(TokenKind::Symbol(actual)) if *actual == expected => {
+            tokens.next();
+            Ok(())
+        }
+
+        _ => Err(unexpected_peek(
+            tokens,
+            Some(format!("'{}'", expected)),
+            Some(context.into()),
+        )),
+    }
+}
+
+/// Require an operator while preserving the unexpected token.
+fn expect_operator_in_context(
+    tokens: &mut TokenStream,
+    expected: &str,
+    context: &str,
+) -> ParseResult<()> {
+    match tokens.peek().map(|token| &token.kind) {
+        Some(TokenKind::Operator(actual)) if actual == expected => {
+            tokens.next();
+            Ok(())
+        }
+
+        _ => Err(unexpected_peek(
+            tokens,
+            Some(format!("operator '{}'", expected)),
+            Some(context.into()),
+        )),
+    }
+}
+
 /// Require a specific punctuation symbol.
 fn expect_symbol(tokens: &mut TokenStream, expected: char) -> ParseResult<()> {
     match tokens.next() {
@@ -1001,11 +2462,11 @@ fn expect_symbol(tokens: &mut TokenStream, expected: char) -> ParseResult<()> {
             ..
         }) if actual == expected => Ok(()),
 
-        other => Err(ParserError::UnexpectedToken(format!(
-            "Expected '{}', found {:?}",
-            expected,
-            other.map(|token| token.kind)
-        ))),
+        other => Err(unexpected_token(
+            other,
+            Some(format!("'{}'", expected)),
+            None,
+        )),
     }
 }
 

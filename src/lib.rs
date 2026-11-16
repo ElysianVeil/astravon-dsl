@@ -12,27 +12,28 @@ pub mod lexer;
 pub mod parser;
 pub mod runtime;
 pub mod semantics;
+pub mod source;
 pub mod stdlib;
 
 // Re-exports for easy use
-pub use lexer::*;
-pub use parser::*;
+pub use lexer::{Lexer, LexerError, Token, TokenKind};
+pub use parser::{ParseResult, ParserError, SourceLocation, parse};
 pub use runtime::*;
 
 // Example usage in lib.rs after parsing
 use crate::semantics::analyzer::Analyzer;
-use crate::semantics::analyzer::SemanticError;
+use crate::semantics::errors::SemanticError;
 // use runtime::OpCode;
 
 impl From<ParserError> for String {
     fn from(e: ParserError) -> Self {
-        format!("{:?}", e)
+        e.to_string()
     }
 }
 
 impl From<SemanticError> for String {
     fn from(e: SemanticError) -> Self {
-        format!("{:?}", e)
+        e.to_string()
     }
 }
 
@@ -74,37 +75,27 @@ pub fn compile_source(source: &str) -> Result<Vec<u8>, String> {
 
     // 3️⃣ Semantic Analysis
     println!("3️⃣ Performing semantic analysis...");
-    let mut analyzer = Analyzer::new();
-    if let Err(e) = analyzer.analyze_program(&ast) {
-        eprintln!("❌ Semantic error: {:?}", e);
-        return Err(format!("Semantic analysis failed: {:?}", e));
-    }
-    println!("✅ Semantic analysis passed");
 
-    // // 4️⃣ Codegen
-    // println!("4️⃣ Generating bytecode...");
-    // let bytecode = match codegen::llvm_backend::generate(&ast) {
-    //     Ok(bytes) => {
-    //         println!("✅ Bytecode generated: {} bytes", bytes.len());
-    //         bytes
-    //     }
-    //     Err(e) => {
-    //         eprintln!("❌ Codegen error: {:?}", e);
-    //         return Err(format!("Codegen failed: {:?}", e));
-    //     }
-    // };
+    let mut analyzer = Analyzer::new();
+
+    if let Err(e) = analyzer.analyze_program(&ast) {
+        return Err(e.to_string());
+    }
+
+    println!("✅ Semantic analysis passed");
 
     // 4. AVM Code Generation
     println!("4️⃣ Generating AVM instructions...");
 
-    let instructions = codegen::avm_backend::compile_program(&ast)?;
+    let instructions =
+        codegen::avm_backend::compile_program(&ast).map_err(|error| error.to_string())?;
 
     println!("✅ Generated {} AVM instructions", instructions.len());
 
     // 5. Bytecode Encoding
     println!("5️⃣ Encoding AVM bytecode...");
 
-    let bytecode = bytecode::encoder::encode(&instructions)?;
+    let bytecode = bytecode::encode(&instructions).map_err(|error| error.to_string())?;
 
     println!("✅ AVM bytecode generated: {} bytes", bytecode.len());
 
@@ -123,7 +114,7 @@ pub fn run_source(source: &str) -> Result<(), String> {
     // 2. Decode bytecode into AVM instructions.
     println!("6️⃣ Decoding AVM bytecode...");
 
-    let opcodes = bytecode::decoder::decode(&bytecode)?;
+    let opcodes = bytecode::decoder::decode(&bytecode).map_err(|error| error.to_string())?;
 
     println!("✅ Successfully decoded {} instructions", opcodes.len());
 
@@ -135,7 +126,7 @@ pub fn run_source(source: &str) -> Result<(), String> {
     // 4. Execute.
     println!("8️⃣ Executing AVM instructions...");
 
-    runtime::executor::execute(&mut vm, bytecode)?;
+    runtime::executor::execute(&mut vm, bytecode).map_err(|error| error.to_string())?;
 
     println!("🎉 Execution completed successfully!");
 

@@ -1,14 +1,12 @@
 // src/parser/mod.rs
 
+pub mod errors;
 pub mod grammar;
 
-use crate::lexer::tokenizer::Token;
+pub use crate::source::SourceLocation;
+pub use errors::ParserError;
 
-#[derive(Debug)]
-pub enum ParserError {
-    UnexpectedToken(String),
-    EndOfInput,
-}
+use crate::lexer::tokenizer::Token;
 
 pub type ParseResult<T> = Result<T, ParserError>;
 

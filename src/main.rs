@@ -75,9 +75,9 @@ fn main() {
             }
         }
     } else {
-        // Interpret/run immediately
+        // Compile and execute.
         if let Err(e) = run_source(&source) {
-            eprintln!("❌ Runtime error: {}", e);
+            eprintln!("❌ Program failed: {}", e);
             std::process::exit(1);
         }
     }

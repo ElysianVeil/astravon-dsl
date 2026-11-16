@@ -1,0 +1,54 @@
+# Astravon Tuple Demonstration
+
+# 1. Basic tuple
+let employee = ("Ada", 36, "Engineer");
+
+print "Employee:";
+print employee.0;
+print employee.1;
+print employee.2;
+
+# 2. Tuple with an explicit type annotation
+let student: (String, Int, Bool) = ("John", 20, true);
+
+print "Student:";
+print student.0;
+print student.1;
+print student.2;
+
+# 3. Nested tuple
+let employee_details = (
+    "Grace",
+    (42, "Software Architect")
+);
+
+print "Nested tuple:";
+print employee_details.0;
+print employee_details.1.0;
+print employee_details.1.1;
+
+# 4. Nested tuple with type annotation
+let company: (String, (Int, String)) = (
+    "Astravon Technologies",
+    (2026, "Kenya")
+);
+
+print "Company:";
+print company.0;
+print company.1.0;
+print company.1.1;
+
+# 5. Empty tuple
+let empty = ();
+
+# 6. Single-element tuple
+let coordinate = (25,);
+
+print "Single-element tuple:";
+print coordinate.0;
+
+# 7. Tuple indexing in expressions
+let total = (100, 200, 300).0 + (400, 500, 600).1;
+
+print "Calculated total:";
+print total;

@@ -1,6 +1,8 @@
 // src/runtime/mod.rs
-
+pub mod errors;
 pub mod executor;
+
+pub use errors::{RuntimeError, RuntimeErrorKind, RuntimeResult};
 
 use std::collections::HashMap;
 
@@ -65,6 +67,42 @@ pub enum OpCode {
     CreateArray(usize),
     ArrayLength,
     ArrayGet,
+    CreateStruct {
+        name: String,
+        fields: Vec<String>,
+    },
+    GetField(String),
+    SetField(String),
+    ArraySet,
+    ArrayPush,
+    ArrayPop,
+    ArrayContains,
+
+    CreateSet(usize),
+    SetInsert,
+    SetRemove,
+    SetUnion,
+    SetIntersection,
+    SetDifference,
+
+    CreateEnum {
+        enum_name: String,
+        variant: String,
+        payload_count: usize,
+    },
+
+    EnumIsVariant {
+        enum_name: String,
+        variant: String,
+    },
+    EnumGetPayload(usize),
+
+    CreateTuple(usize),
+    TupleGet(usize),
+
+    // Maps
+    CreateMap(usize),
+    MapDelete,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +127,22 @@ pub enum Value {
     Char(char),
     Str(String),
     Array(Vec<Value>),
+    Tuple(Vec<Value>),
+    Struct {
+        name: String,
+        fields: Vec<(String, Value)>,
+    },
+    Map {
+        entries: Vec<(Value, Value)>,
+    },
+    Set {
+        elements: Vec<Value>,
+    },
+    Enum {
+        enum_name: String,
+        variant: String,
+        payload: Vec<Value>,
+    },
     Null,
 }
 

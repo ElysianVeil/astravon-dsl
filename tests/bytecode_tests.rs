@@ -6,7 +6,7 @@ fn test_bytecode_header() {
     let bytecode = encoder::encode(&[OpCode::Nop]).unwrap();
 
     assert_eq!(&bytecode[0..3], b"AVM");
-    assert_eq!(bytecode[3], 4);
+    assert_eq!(bytecode[3], 12);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn test_bytecode_round_trip() {
 
 #[test]
 fn test_invalid_bytecode_header() {
-    let result = decoder::decode(b"XYZ\x03");
+    let result = decoder::decode(b"XYZ\x11");
 
     assert!(result.is_err());
 }
@@ -89,5 +89,67 @@ fn test_jump_if_false_bytecode_round_trip() {
 
     assert_eq!(decoded, instructions);
     assert_eq!(&encoded[0..3], b"AVM");
-    assert_eq!(encoded[3], 4);
+    assert_eq!(encoded[3], 12);
+}
+
+#[test]
+fn test_create_enum_bytecode_round_trip() {
+    let instructions = vec![
+        OpCode::PushInt(42),
+        OpCode::CreateEnum {
+            enum_name: "Option".to_string(),
+            variant: "Some".to_string(),
+            payload_count: 1,
+        },
+    ];
+
+    let encoded = encoder::encode(&instructions).unwrap();
+    let decoded = decoder::decode(&encoded).unwrap();
+
+    assert_eq!(decoded, instructions);
+}
+
+#[test]
+fn test_enum_is_variant_bytecode_round_trip() {
+    let instructions = vec![OpCode::EnumIsVariant {
+        enum_name: "Option".to_string(),
+        variant: "Some".to_string(),
+    }];
+
+    let encoded = encoder::encode(&instructions).unwrap();
+    let decoded = decoder::decode(&encoded).unwrap();
+
+    assert_eq!(decoded, instructions);
+}
+
+#[test]
+fn test_enum_get_payload_bytecode_round_trip() {
+    let instructions = vec![OpCode::EnumGetPayload(2)];
+
+    let encoded = encoder::encode(&instructions).unwrap();
+    let decoded = decoder::decode(&encoded).unwrap();
+
+    assert_eq!(decoded, instructions);
+}
+
+#[test]
+fn test_all_enum_opcodes_bytecode_round_trip() {
+    let instructions = vec![
+        OpCode::PushInt(42),
+        OpCode::CreateEnum {
+            enum_name: "Result".to_string(),
+            variant: "Ok".to_string(),
+            payload_count: 1,
+        },
+        OpCode::EnumIsVariant {
+            enum_name: "Result".to_string(),
+            variant: "Ok".to_string(),
+        },
+        OpCode::EnumGetPayload(0),
+    ];
+
+    let encoded = encoder::encode(&instructions).unwrap();
+    let decoded = decoder::decode(&encoded).unwrap();
+
+    assert_eq!(decoded, instructions);
 }

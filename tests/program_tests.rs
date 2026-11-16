@@ -17,18 +17,20 @@ fn test_variable_declaration_and_print() {
     assert_eq!(program.statements.len(), 2);
 
     assert!(matches!(
-        &program.statements[0],
+        &program.statements[0].node,
         Statement::Let {
             name,
-            type_annotation: Some(TypeAnnotation::Int),
-            initializer: Expression::IntegerLiteral(20),
+            type_annotation: Some(type_annotation),
+            initializer,
         } if name == "age"
+            && matches!(&type_annotation.node, TypeAnnotation::Int)
+            && matches!(&initializer.node, Expression::IntegerLiteral(20))
     ));
 
     assert!(matches!(
-        &program.statements[1],
-        Statement::Print(Expression::Identifier(name))
-            if name == "age"
+        &program.statements[1].node,
+        Statement::Print(expression)
+            if matches!(&expression.node, Expression::Identifier(name) if name == "age")
     ));
 }
 
@@ -43,9 +45,8 @@ fn test_assignment_parsing() {
     let program = grammar::parse_program(tokens).unwrap();
 
     assert!(matches!(
-        &program.statements[1],
-        Statement::Assignment { name, .. }
-            if name == "count"
+        &program.statements[1].node,
+        Statement::Assignment { name, .. } if name == "count"
     ));
 }
 

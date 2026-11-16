@@ -82,6 +82,11 @@ fn test_build_string_stack_underflow() {
 
     let result = executor::execute_with_output(&mut vm);
 
-    assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Stack underflow"));
+    let error = result.unwrap_err();
+
+    assert_eq!(
+        error.kind,
+        astravon_dsl::runtime::RuntimeErrorKind::StackUnderflow
+    );
+    assert!(error.message.contains("Stack underflow"));
 }

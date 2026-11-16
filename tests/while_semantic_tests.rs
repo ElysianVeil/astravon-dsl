@@ -80,7 +80,7 @@ fn loop_body_variables_do_not_leak() {
 
     assert!(matches!(
         analyze(source),
-        Err(SemanticError::UndeclaredVariable(name))
+        Err(SemanticError::UndeclaredVariable { name, .. })
             if name == "temporary"
     ));
 }

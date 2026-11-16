@@ -7,25 +7,25 @@ use astravon_dsl::runtime::{AVM, executor};
 use astravon_dsl::semantics::analyzer::Analyzer;
 
 fn run_program(source: &str) -> Result<String, String> {
-    let tokens = Lexer::tokenize(source)?;
+    let tokens = Lexer::tokenize(source).map_err(|error| error.to_string())?;
 
-    let program: Program = parse_program(tokens).map_err(|error| format!("{:?}", error))?;
+    let program: Program = parse_program(tokens).map_err(|error| error.to_string())?;
 
     let mut analyzer = Analyzer::new();
 
     analyzer
         .analyze_program(&program)
-        .map_err(|error| format!("{:?}", error))?;
+        .map_err(|error| error.to_string())?;
 
-    let instructions = compile_program(&program)?;
+    let instructions = compile_program(&program).map_err(|error| error.to_string())?;
 
-    let bytecode = encode(&instructions)?;
+    let bytecode = encode(&instructions).map_err(|error| error.to_string())?;
 
-    let decoded = decode(&bytecode)?;
+    let decoded = decode(&bytecode).map_err(|error| error.to_string())?;
 
     let mut vm = AVM::new(decoded);
 
-    executor::execute_with_output(&mut vm)
+    executor::execute_with_output(&mut vm).map_err(|error| error.to_string())
 }
 
 #[test]

@@ -1,5 +1,4 @@
-use astravon_dsl::runtime::executor::execute_with_output;
-use astravon_dsl::runtime::{AVM, OpCode, Value};
+use astravon_dsl::runtime::{AVM, OpCode, RuntimeErrorKind, Value, executor::execute_with_output};
 
 #[test]
 fn test_jump_if_false_when_true() {
@@ -46,7 +45,7 @@ fn test_jump_if_false_rejects_non_boolean() {
     let result = execute_with_output(&mut vm);
 
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("requires a Boolean"));
+    assert!(result.unwrap_err().message.contains("requires a Boolean"));
 }
 
 #[test]
@@ -58,7 +57,7 @@ fn test_jump_if_false_rejects_stack_underflow() {
     let result = execute_with_output(&mut vm);
 
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("Stack underflow"));
+    assert!(result.unwrap_err().message.contains("Stack underflow"));
 }
 
 #[test]
@@ -69,12 +68,9 @@ fn test_jump_if_false_rejects_invalid_target() {
 
     let result = execute_with_output(&mut vm);
 
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .contains("Invalid conditional jump target")
-    );
+    let error = result.unwrap_err();
+
+    assert_eq!(error.kind, RuntimeErrorKind::InvalidJumpTarget);
 }
 
 #[test]

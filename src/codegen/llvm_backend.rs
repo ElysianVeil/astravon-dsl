@@ -1,4 +1,4 @@
-use crate::ast::nodes::{Expression, Program, Statement};
+use crate::ast::nodes::{Expression, Program, SpannedExpression, SpannedStatement, Statement};
 
 use inkwell::builder::Builder;
 use inkwell::context::Context;
@@ -45,8 +45,8 @@ impl<'ctx> LLVMBackend<'ctx> {
         Ok(())
     }
 
-    fn compile_statement(&mut self, statement: &Statement) -> Result<(), String> {
-        match statement {
+    fn compile_statement(&mut self, statement: &SpannedStatement) -> Result<(), String> {
+        match &statement.node {
             Statement::Print(expression) => {
                 let string_type = self.context.i8_type().ptr_type(0.into());
 
@@ -92,10 +92,28 @@ impl<'ctx> LLVMBackend<'ctx> {
                 Err("LLVM continue statement compilation is not implemented yet".to_string())
             }
 
+            Statement::IndexAssignment { .. } => {
+                Err("LLVM index assignment compilation is not implemented yet".to_string())
+            }
+
             Statement::Function { name, .. } => Err(format!(
                 "LLVM function compilation is not implemented yet: {}",
                 name
             )),
+
+            Statement::Struct { name, .. } => Err(format!(
+                "LLVM struct compilation is not implemented yet: {}",
+                name
+            )),
+
+            Statement::Enum { name, .. } => Err(format!(
+                "LLVM enum compilation is not implemented yet: {}",
+                name
+            )),
+
+            Statement::FieldAssignment { .. } => {
+                Err("LLVM field assignment compilation is not implemented yet".to_string())
+            }
 
             Statement::Return(_) => {
                 Err("LLVM return compilation is not implemented yet".to_string())
@@ -109,21 +127,24 @@ impl<'ctx> LLVMBackend<'ctx> {
 
     fn compile_expression(
         &mut self,
-        expression: &Expression,
+        expression: &SpannedExpression,
     ) -> Result<BasicValueEnum<'ctx>, String> {
         // Convert the current primitive expression into printable text.
-        let text = match expression {
+        let text = match &expression.node {
             Expression::StringLiteral(value) => value.clone(),
+
             Expression::InterpolatedString(_) => {
                 return Err(
                     "LLVM string interpolation compilation is not implemented yet".to_string(),
                 );
             }
+
             Expression::IntegerLiteral(value) => value.to_string(),
             Expression::FloatLiteral(value) => value.to_string(),
             Expression::BooleanLiteral(value) => value.to_string(),
             Expression::CharacterLiteral(value) => value.to_string(),
             Expression::NullLiteral => "null".to_string(),
+
             Expression::Identifier(name) => {
                 return Err(format!(
                     "LLVM variable loading is not implemented: {}",
@@ -135,6 +156,14 @@ impl<'ctx> LLVMBackend<'ctx> {
                 return Err("LLVM binary expression compilation is not implemented".to_string());
             }
 
+            Expression::Print { .. } => {
+                return Err("LLVM print expression compilation is not implemented".to_string());
+            }
+
+            Expression::Set { .. } => {
+                return Err("LLVM set expression compilation is not implemented".to_string());
+            }
+
             Expression::Unary { .. } => {
                 return Err("LLVM unary expression compilation is not implemented".to_string());
             }
@@ -143,8 +172,32 @@ impl<'ctx> LLVMBackend<'ctx> {
                 return Err("LLVM array expression compilation is not implemented".to_string());
             }
 
+            Expression::Index { .. } => {
+                return Err("LLVM array indexing compilation is not implemented".to_string());
+            }
+
             Expression::Match { .. } => {
                 return Err("LLVM match expression compilation is not implemented".to_string());
+            }
+
+            Expression::Tuple { .. } => {
+                return Err("LLVM tuple expression compilation is not implemented".to_string());
+            }
+
+            Expression::TupleIndex { .. } => {
+                return Err("LLVM tuple indexing compilation is not implemented".to_string());
+            }
+
+            Expression::StructLiteral { .. } => {
+                return Err("LLVM struct literal compilation is not implemented".to_string());
+            }
+
+            Expression::FieldAccess { .. } => {
+                return Err("LLVM field access compilation is not implemented".to_string());
+            }
+
+            Expression::Map { .. } => {
+                return Err("LLVM map expression compilation is not implemented".to_string());
             }
 
             Expression::Call { name, .. } => {

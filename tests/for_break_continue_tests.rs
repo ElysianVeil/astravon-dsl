@@ -9,7 +9,7 @@ use astravon_dsl::{
 
 fn run_program(source: &str) -> Result<String, String> {
     // 1. Tokenize
-    let tokens = Lexer::tokenize(source)?;
+    let tokens = Lexer::tokenize(source).map_err(|error| error.to_string())?;
 
     // 2. Parse
     let program = grammar::parse_program(tokens).map_err(|error| format!("{error:?}"))?;
@@ -21,18 +21,18 @@ fn run_program(source: &str) -> Result<String, String> {
         .map_err(|error| format!("{error:?}"))?;
 
     // 4. Generate AVM instructions
-    let instructions = avm_backend::compile_program(&program)?;
+    let instructions = avm_backend::compile_program(&program).map_err(|error| error.to_string())?;
 
     // 5. Encode bytecode
-    let bytecode = encoder::encode(&instructions)?;
+    let bytecode = encoder::encode(&instructions).map_err(|error| error.to_string())?;
 
     // 6. Decode bytecode
-    let decoded_instructions = decoder::decode(&bytecode)?;
+    let decoded_instructions = decoder::decode(&bytecode).map_err(|error| error.to_string())?;
 
     // 7. Create VM and execute
     let mut vm = AVM::new(decoded_instructions);
 
-    executor::execute_with_output(&mut vm)
+    executor::execute_with_output(&mut vm).map_err(|error| error.to_string())
 }
 
 #[test]

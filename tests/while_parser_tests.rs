@@ -22,13 +22,13 @@ fn test_parse_simple_while_loop() {
 
     assert_eq!(program.statements.len(), 1);
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::While { condition, body } => {
-            assert_eq!(*condition, Expression::BooleanLiteral(true));
+            assert!(matches!(&condition.node, Expression::BooleanLiteral(true)));
 
             assert_eq!(body.len(), 1);
 
-            assert!(matches!(body[0], Statement::Print(_)));
+            assert!(matches!(&body[0].node, Statement::Print(_)));
         }
 
         other => panic!("Expected While statement, found {:?}", other),
@@ -48,10 +48,10 @@ fn test_parse_while_with_comparison() {
     )
     .unwrap();
 
-    match &program.statements[1] {
+    match &program.statements[1].node {
         Statement::While { condition, body } => {
             assert!(matches!(
-                condition,
+                &condition.node,
                 Expression::Binary {
                     operator: BinaryOperator::LessThan,
                     ..
@@ -60,7 +60,7 @@ fn test_parse_while_with_comparison() {
 
             assert_eq!(body.len(), 1);
 
-            assert!(matches!(body[0], Statement::Assignment { .. }));
+            assert!(matches!(&body[0].node, Statement::Assignment { .. }));
         }
 
         other => panic!("Expected While statement, found {:?}", other),
@@ -80,11 +80,11 @@ fn test_parse_nested_while_loops() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::While { body, .. } => {
             assert_eq!(body.len(), 1);
 
-            assert!(matches!(body[0], Statement::While { .. }));
+            assert!(matches!(&body[0].node, Statement::While { .. }));
         }
 
         other => panic!("Expected While statement, found {:?}", other),
@@ -104,9 +104,9 @@ fn test_parse_while_with_if_statement() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::While { body, .. } => {
-            assert!(matches!(body[0], Statement::If { .. }));
+            assert!(matches!(&body[0].node, Statement::If { .. }));
         }
 
         other => panic!("Expected While statement, found {:?}", other),
@@ -124,11 +124,15 @@ fn test_parse_while_with_function_call() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::While { body, .. } => {
             assert!(matches!(
-                body[0],
-                Statement::Expression(Expression::Call { .. })
+                &body[0].node,
+                Statement::Expression(expression)
+                    if matches!(
+                        &expression.node,
+                        Expression::Call { .. }
+                    )
             ));
         }
 

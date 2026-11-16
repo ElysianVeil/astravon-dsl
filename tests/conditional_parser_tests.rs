@@ -3,7 +3,7 @@ use astravon_dsl::lexer::tokenizer::Lexer;
 use astravon_dsl::parser::grammar::parse_program;
 
 fn parse(source: &str) -> Result<astravon_dsl::ast::nodes::Program, String> {
-    let tokens = Lexer::tokenize(source)?;
+    let tokens = Lexer::tokenize(source).map_err(|error| error.to_string())?;
 
     parse_program(tokens).map_err(|error| format!("{:?}", error))
 }
@@ -21,13 +21,13 @@ fn test_parse_if_statement() {
 
     assert_eq!(program.statements.len(), 1);
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            assert_eq!(condition, &Expression::BooleanLiteral(true));
+            assert_eq!(&condition.node, &Expression::BooleanLiteral(true));
 
             assert_eq!(then_branch.len(), 1);
             assert!(else_branch.is_none());
@@ -50,7 +50,7 @@ fn test_parse_if_else_statement() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::If {
             then_branch,
             else_branch,
@@ -82,14 +82,14 @@ fn test_parse_else_if_chain() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::If {
             else_branch: Some(else_branch),
             ..
         } => {
             assert_eq!(else_branch.len(), 1);
 
-            assert!(matches!(else_branch[0], Statement::If { .. }));
+            assert!(matches!(&else_branch[0].node, Statement::If { .. }));
         }
 
         other => panic!("Expected conditional chain, found {:?}", other),
@@ -111,11 +111,11 @@ fn test_parse_nested_if_statement() {
     )
     .unwrap();
 
-    match &program.statements[0] {
+    match &program.statements[0].node {
         Statement::If { then_branch, .. } => {
             assert_eq!(then_branch.len(), 1);
 
-            assert!(matches!(then_branch[0], Statement::If { .. }));
+            assert!(matches!(&then_branch[0].node, Statement::If { .. }));
         }
 
         other => panic!("Expected nested If statement, found {:?}", other),
@@ -133,13 +133,11 @@ fn test_parse_if_with_logical_condition() {
     )
     .unwrap();
 
-    match &program.statements[0] {
-        Statement::If {
-            condition: Expression::Binary { .. },
-            ..
-        } => {}
-
-        other => panic!("Expected binary condition, found {:?}", other),
+    match &program.statements[0].node {
+        Statement::If { condition, .. } => {
+            assert!(matches!(&condition.node, Expression::Binary { .. }));
+        }
+        other => panic!("Expected if statement, got: {other:?}"),
     }
 }
 

@@ -12,7 +12,12 @@ fn test_global_scope_variable_is_removed_after_exit() {
 
     let result = executor::execute_with_output(&mut vm);
 
-    assert!(result.unwrap_err().contains("Undefined variable"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Undefined variable")
+    );
 }
 
 #[test]
@@ -104,7 +109,7 @@ fn test_jump_if_false_stack_underflow_message() {
     let error = executor::execute_with_output(&mut vm).unwrap_err();
 
     assert!(
-        error.contains("Stack underflow"),
+        error.message.contains("Stack underflow"),
         "Unexpected error: {}",
         error
     );
@@ -117,7 +122,7 @@ fn test_jump_if_false_rejects_non_boolean() {
     let error = executor::execute_with_output(&mut vm).unwrap_err();
 
     assert!(
-        error.contains("requires a Boolean"),
+        error.message.contains("requires a Boolean"),
         "Unexpected error: {}",
         error
     );

@@ -1,11 +1,12 @@
 use astravon_dsl::{lexer::tokenizer::Lexer, parser::grammar, semantics::analyzer};
 
 fn analyze_program(source: &str) -> Result<(), String> {
-    let tokens = Lexer::tokenize(source)?;
+    let tokens = Lexer::tokenize(source).map_err(|error| error.to_string())?;
 
     let program = grammar::parse_program(tokens).map_err(|error| format!("{error:?}"))?;
 
     let mut analyzer = analyzer::Analyzer::new();
+
     analyzer
         .analyze_program(&program)
         .map_err(|error| format!("{error:?}"))?;

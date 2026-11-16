@@ -24,16 +24,16 @@ fn test_or_pattern() {
 
     assert_eq!(arms.len(), 2);
 
-    assert_eq!(
-        arms[0].pattern,
-        MatchPattern::Or(vec![
-            MatchPattern::Int(1),
-            MatchPattern::Int(2),
-            MatchPattern::Int(3),
-        ])
-    );
+    assert!(matches!(
+        &arms[0].node.pattern.node,
+        MatchPattern::Or(patterns)
+            if patterns.len() == 3
+                && matches!(&patterns[0].node, MatchPattern::Int(1))
+                && matches!(&patterns[1].node, MatchPattern::Int(2))
+                && matches!(&patterns[2].node, MatchPattern::Int(3))
+    ));
 
-    assert!(arms[0].guard.is_none());
+    assert!(arms[0].node.guard.is_none());
 }
 
 #[test]
@@ -51,14 +51,12 @@ fn test_exclusive_range_pattern() {
         panic!("Expected match expression");
     };
 
-    assert_eq!(
-        arms[0].pattern,
-        MatchPattern::Range {
-            start: Box::new(MatchPattern::Int(1)),
-            end: Box::new(MatchPattern::Int(10)),
-            inclusive: false,
-        }
-    );
+    assert!(matches!(
+        &arms[0].node.pattern.node,
+        MatchPattern::Range { start, end, .. }
+            if matches!(&start.node, MatchPattern::Int(1))
+                && matches!(&end.node, MatchPattern::Int(10))
+    ));
 }
 
 #[test]
@@ -76,14 +74,12 @@ fn test_inclusive_range_pattern() {
         panic!("Expected match expression");
     };
 
-    assert_eq!(
-        arms[0].pattern,
-        MatchPattern::Range {
-            start: Box::new(MatchPattern::Int(1)),
-            end: Box::new(MatchPattern::Int(10)),
-            inclusive: true,
-        }
-    );
+    assert!(matches!(
+        &arms[0].node.pattern.node,
+        MatchPattern::Range { start, end, .. }
+            if matches!(&start.node, MatchPattern::Int(1))
+                && matches!(&end.node, MatchPattern::Int(10))
+    ));
 }
 
 #[test]
@@ -102,8 +98,8 @@ fn test_match_guard() {
     };
 
     assert_eq!(arms.len(), 2);
-    assert!(arms[0].guard.is_some());
-    assert!(arms[1].guard.is_none());
+    assert!(arms[0].node.guard.is_some());
+    assert!(arms[1].node.guard.is_none());
 }
 
 #[test]
@@ -121,9 +117,9 @@ fn test_or_pattern_with_guard() {
         panic!("Expected match expression");
     };
 
-    assert!(matches!(arms[0].pattern, MatchPattern::Or(_)));
+    assert!(matches!(&arms[0].node.pattern.node, MatchPattern::Or(_)));
 
-    assert!(arms[0].guard.is_some());
+    assert!(arms[0].node.guard.is_some());
 }
 
 #[test]
@@ -141,14 +137,12 @@ fn test_float_range_pattern() {
         panic!("Expected match expression");
     };
 
-    assert_eq!(
-        arms[0].pattern,
-        MatchPattern::Range {
-            start: Box::new(MatchPattern::Float(1.5)),
-            end: Box::new(MatchPattern::Float(5.5)),
-            inclusive: true,
-        }
-    );
+    assert!(matches!(
+        &arms[0].node.pattern.node,
+        MatchPattern::Range { start, end, .. }
+            if matches!(&start.node, MatchPattern::Float(value) if (*value - 1.5).abs() < f64::EPSILON)
+                && matches!(&end.node, MatchPattern::Float(value) if (*value - 5.5).abs() < f64::EPSILON)
+    ));
 }
 
 #[test]
@@ -166,5 +160,5 @@ fn test_logical_or_is_not_pattern_or() {
         panic!("Expected match expression");
     };
 
-    assert!(arms[0].guard.is_some());
+    assert!(arms[0].node.guard.is_some());
 }

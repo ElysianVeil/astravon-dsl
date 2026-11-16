@@ -1,0 +1,15 @@
+struct Rectangle {
+    width: Float,
+    height: Float
+}
+
+fn area(rect: Rectangle) -> Float {
+    return rect.width * rect.height;
+}
+
+let rectangle = Rectangle {
+    width: 12.0,
+    height: 8.0
+};
+
+print area(rectangle);

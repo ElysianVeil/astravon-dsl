@@ -1,8 +1,8 @@
 // src/runtime/executor.rs
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::runtime::{AVM, OpCode, Value};
+use crate::runtime::{AVM, OpCode, RuntimeError, RuntimeErrorKind, RuntimeResult, Value};
 
 /// A single active function invocation.
 struct CallFrame {
@@ -17,8 +17,35 @@ struct CallFrame {
 const MAX_CALL_DEPTH: usize = 1024;
 const DEFAULT_MAX_INSTRUCTIONS: u64 = 1_000_000;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SetElementKey {
+    String(String),
+    Int(i64),
+    Bool(bool),
+    Char(char),
+}
+
+fn runtime_error(kind: RuntimeErrorKind, ip: usize, message: impl Into<String>) -> RuntimeError {
+    RuntimeError::at(kind, ip, message)
+}
+
+fn set_element_key(value: &Value, ip: usize) -> RuntimeResult<SetElementKey> {
+    match value {
+        Value::Str(value) => Ok(SetElementKey::String(value.clone())),
+        Value::Int(value) => Ok(SetElementKey::Int(*value)),
+        Value::Bool(value) => Ok(SetElementKey::Bool(*value)),
+        Value::Char(value) => Ok(SetElementKey::Char(*value)),
+
+        other => Err(runtime_error(
+            RuntimeErrorKind::InvalidCollectionOperation,
+            ip,
+            format!("Unsupported set element type: {:?}", other),
+        )),
+    }
+}
+
 /// Execute AVM instructions using the default instruction limit.
-pub fn execute_with_output(vm: &mut AVM) -> Result<String, String> {
+pub fn execute_with_output(vm: &mut AVM) -> RuntimeResult<String> {
     execute_with_output_and_limit(vm, DEFAULT_MAX_INSTRUCTIONS)
 }
 
@@ -26,10 +53,7 @@ pub fn execute_with_output(vm: &mut AVM) -> Result<String, String> {
 ///
 /// The limit counts every executed AVM instruction, including
 /// instructions executed repeatedly inside loops and functions.
-pub fn execute_with_output_and_limit(
-    vm: &mut AVM,
-    max_instructions: u64,
-) -> Result<String, String> {
+pub fn execute_with_output_and_limit(vm: &mut AVM, max_instructions: u64) -> RuntimeResult<String> {
     let mut executed_instructions: u64 = 0;
     let mut ip = 0;
     let mut output = String::new();
@@ -37,9 +61,10 @@ pub fn execute_with_output_and_limit(
 
     while ip < vm.instructions.len() {
         if executed_instructions >= max_instructions {
-            return Err(format!(
-                "Maximum instruction limit ({}) exceeded at ip={}",
-                max_instructions, ip
+            return Err(runtime_error(
+                RuntimeErrorKind::InstructionLimitExceeded,
+                ip,
+                format!("Maximum instruction limit ({}) exceeded", max_instructions),
             ));
         }
 
@@ -54,40 +79,66 @@ pub fn execute_with_output_and_limit(
         match opcode {
             OpCode::Nop => {}
 
+            OpCode::CreateEnum {
+                enum_name,
+                variant,
+                payload_count,
+            } => {
+                if enum_name.is_empty() || variant.is_empty() {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidEnumValue,
+                        ip,
+                        format!("Invalid enum value: '{}.{}'", enum_name, variant),
+                    ));
+                }
+
+                if vm.stack.len() < payload_count {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateEnum: expected {} payload values, found {}",
+                            payload_count,
+                            vm.stack.len()
+                        ),
+                    ));
+                }
+
+                let mut payload = Vec::with_capacity(payload_count);
+
+                for _ in 0..payload_count {
+                    payload.push(pop_value(&mut vm.stack, "CreateEnum", ip)?);
+                }
+
+                payload.reverse();
+
+                vm.stack.push(Value::Enum {
+                    enum_name,
+                    variant,
+                    payload,
+                });
+            }
+
             // -------------------------------------------------
             // Values
             // -------------------------------------------------
-            OpCode::PushInt(value) => {
-                vm.stack.push(Value::Int(value));
-            }
-
-            OpCode::PushFloat(value) => {
-                vm.stack.push(Value::Float(value));
-            }
-
-            OpCode::PushBool(value) => {
-                vm.stack.push(Value::Bool(value));
-            }
-
-            OpCode::PushChar(value) => {
-                vm.stack.push(Value::Char(value));
-            }
-
-            OpCode::PushString(value) => {
-                vm.stack.push(Value::Str(value));
-            }
-
-            OpCode::PushNull => {
-                vm.stack.push(Value::Null);
-            }
+            OpCode::PushInt(value) => vm.stack.push(Value::Int(value)),
+            OpCode::PushFloat(value) => vm.stack.push(Value::Float(value)),
+            OpCode::PushBool(value) => vm.stack.push(Value::Bool(value)),
+            OpCode::PushChar(value) => vm.stack.push(Value::Char(value)),
+            OpCode::PushString(value) => vm.stack.push(Value::Str(value)),
+            OpCode::PushNull => vm.stack.push(Value::Null),
 
             OpCode::BuildString(count) => {
                 if vm.stack.len() < count {
-                    return Err(format!(
-                        "Stack underflow on BuildString: expected {} values, found {} at ip={}",
-                        count,
-                        vm.stack.len(),
-                        ip
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on BuildString: expected {} values, found {}",
+                            count,
+                            vm.stack.len()
+                        ),
                     ));
                 }
 
@@ -110,11 +161,14 @@ pub fn execute_with_output_and_limit(
 
             OpCode::CreateArray(count) => {
                 if vm.stack.len() < count {
-                    return Err(format!(
-                        "Stack underflow on CreateArray: expected {} values, found {} at ip={}",
-                        count,
-                        vm.stack.len(),
-                        ip
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateArray: expected {} values, found {}",
+                            count,
+                            vm.stack.len()
+                        ),
                     ));
                 }
 
@@ -124,17 +178,18 @@ pub fn execute_with_output_and_limit(
                     elements.push(pop_value(&mut vm.stack, "CreateArray", ip)?);
                 }
 
-                // Values are popped in reverse order.
-                // Restore their original source order.
                 elements.reverse();
 
-                // Enforce homogeneous element types at runtime as well.
                 if let Some(first) = elements.first() {
                     for element in elements.iter().skip(1) {
                         if !same_value_type(first, element) {
-                            return Err(format!(
-                                "Heterogeneous array elements at ip={}: {:?} and {:?}",
-                                ip, first, element
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "Heterogeneous array elements: {:?} and {:?}",
+                                    first, element
+                                ),
                             ));
                         }
                     }
@@ -143,60 +198,479 @@ pub fn execute_with_output_and_limit(
                 vm.stack.push(Value::Array(elements));
             }
 
-            OpCode::ArrayLength => {
-                let value = pop_value(&mut vm.stack, "ArrayLength", ip)?;
+            OpCode::EnumIsVariant { enum_name, variant } => {
+                let value = pop_value(&mut vm.stack, "EnumIsVariant", ip)?;
+
+                let matches = match value {
+                    Value::Enum {
+                        enum_name: actual_enum,
+                        variant: actual_variant,
+                        ..
+                    } => actual_enum == enum_name && actual_variant == variant,
+
+                    _ => false,
+                };
+
+                vm.stack.push(Value::Bool(matches));
+            }
+
+            OpCode::EnumGetPayload(index) => {
+                let value = pop_value(&mut vm.stack, "EnumGetPayload", ip)?;
 
                 match value {
-                    Value::Array(elements) => {
-                        let length = i64::try_from(elements.len()).map_err(|_| {
-                            format!("Array length exceeds supported integer range at ip={}", ip)
+                    Value::Enum {
+                        enum_name,
+                        variant,
+                        payload,
+                    } => {
+                        let extracted = payload.get(index).cloned().ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::IndexOutOfBounds,
+                                ip,
+                                format!(
+                                    "Enum payload index out of bounds: {}.{} has {} payload values, requested index {}",
+                                    enum_name,
+                                    variant,
+                                    payload.len(),
+                                    index
+                                ),
+                            )
                         })?;
 
-                        vm.stack.push(Value::Int(length));
+                        vm.stack.push(extracted);
                     }
 
                     other => {
-                        return Err(format!(
-                            "ArrayLength requires an array at ip={}, found {:?}",
-                            ip, other
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("EnumGetPayload requires an enum value, found {:?}", other),
                         ));
                     }
                 }
             }
 
-            OpCode::ArrayGet => {
-                // Stack order: array, index.
-                let index_value = pop_value(&mut vm.stack, "ArrayGet", ip)?;
+            // -------------------------------------------------
+            // Maps, sets, tuples and structs
+            // -------------------------------------------------
+            OpCode::CreateMap(count) => {
+                let required = count.checked_mul(2).ok_or_else(|| {
+                    runtime_error(
+                        RuntimeErrorKind::InvalidRuntimeState,
+                        ip,
+                        "CreateMap entry count overflow",
+                    )
+                })?;
 
-                let array_value = pop_value(&mut vm.stack, "ArrayGet", ip)?;
+                if vm.stack.len() < required {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateMap: expected {} values, found {}",
+                            required,
+                            vm.stack.len()
+                        ),
+                    ));
+                }
 
-                let index = match index_value {
-                    Value::Int(index) if index >= 0 => usize::try_from(index)
-                        .map_err(|_| format!("Array index is too large at ip={}", ip))?,
+                let mut pairs = Vec::with_capacity(count);
 
-                    Value::Int(index) => {
-                        return Err(format!(
-                            "Array index cannot be negative at ip={}: {}",
-                            ip, index
+                for _ in 0..count {
+                    let value = pop_value(&mut vm.stack, "CreateMap", ip)?;
+                    let key = pop_value(&mut vm.stack, "CreateMap", ip)?;
+                    pairs.push((key, value));
+                }
+
+                pairs.reverse();
+
+                let mut entries: Vec<(Value, Value)> = Vec::with_capacity(count);
+
+                for (key, value) in pairs {
+                    if !is_valid_map_key(&key) {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::InvalidMapKey,
+                            ip,
+                            format!("Unsupported map key type: {:?}", key),
                         ));
                     }
 
+                    if let Some((first_key, first_value)) = entries.first() {
+                        if !same_value_type(first_key, &key) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "Inconsistent map key types: {:?} and {:?}",
+                                    first_key, key
+                                ),
+                            ));
+                        }
+
+                        if !same_value_type(first_value, &value) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "Inconsistent map value types: {:?} and {:?}",
+                                    first_value, value
+                                ),
+                            ));
+                        }
+                    }
+
+                    if let Some(index) = map_key_position(&entries, &key, ip)? {
+                        entries[index].1 = value;
+                    } else {
+                        entries.push((key, value));
+                    }
+                }
+
+                vm.stack.push(Value::Map { entries });
+            }
+
+            OpCode::CreateSet(count) => {
+                if vm.stack.len() < count {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateSet: expected {} values, found {}",
+                            count,
+                            vm.stack.len()
+                        ),
+                    ));
+                }
+
+                let mut elements = Vec::with_capacity(count);
+
+                for _ in 0..count {
+                    elements.push(pop_value(&mut vm.stack, "CreateSet", ip)?);
+                }
+
+                elements.reverse();
+
+                let mut unique_elements = Vec::with_capacity(count);
+
+                for element in elements {
+                    if !is_valid_set_element(&element) {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::InvalidCollectionOperation,
+                            ip,
+                            format!("Unsupported set element type: {:?}", element),
+                        ));
+                    }
+
+                    if let Some(first) = unique_elements.first() {
+                        if !same_value_type(first, &element) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "Inconsistent set element types: {:?} and {:?}",
+                                    first, element
+                                ),
+                            ));
+                        }
+                    }
+
+                    let mut exists = false;
+
+                    for existing in &unique_elements {
+                        if values_equal(existing, &element, ip)? {
+                            exists = true;
+                            break;
+                        }
+                    }
+
+                    if !exists {
+                        unique_elements.push(element);
+                    }
+                }
+
+                vm.stack.push(Value::Set {
+                    elements: unique_elements,
+                });
+            }
+
+            OpCode::CreateTuple(count) => {
+                if vm.stack.len() < count {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateTuple: expected {} values, found {}",
+                            count,
+                            vm.stack.len()
+                        ),
+                    ));
+                }
+
+                let mut elements = Vec::with_capacity(count);
+
+                for _ in 0..count {
+                    elements.push(pop_value(&mut vm.stack, "CreateTuple", ip)?);
+                }
+
+                elements.reverse();
+                vm.stack.push(Value::Tuple(elements));
+            }
+
+            OpCode::CreateStruct { name, fields } => {
+                if vm.stack.len() < fields.len() {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Stack underflow on CreateStruct: expected {} values, found {}",
+                            fields.len(),
+                            vm.stack.len()
+                        ),
+                    ));
+                }
+
+                let mut values = Vec::with_capacity(fields.len());
+
+                for _ in 0..fields.len() {
+                    values.push(pop_value(&mut vm.stack, "CreateStruct", ip)?);
+                }
+
+                values.reverse();
+
+                let mut record_fields = Vec::with_capacity(fields.len());
+
+                for (field_name, value) in fields.into_iter().zip(values) {
+                    if record_fields
+                        .iter()
+                        .any(|(existing, _)| existing == &field_name)
+                    {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DuplicateStructField,
+                            ip,
+                            format!("Duplicate field '{}' in struct '{}'", field_name, name),
+                        ));
+                    }
+
+                    record_fields.push((field_name, value));
+                }
+
+                vm.stack.push(Value::Struct {
+                    name,
+                    fields: record_fields,
+                });
+            }
+
+            OpCode::GetField(field_name) => {
+                let record = pop_value(&mut vm.stack, "GetField", ip)?;
+
+                match record {
+                    Value::Struct { name, fields } => {
+                        let value = fields
+                            .iter()
+                            .find(|(field, _)| field == &field_name)
+                            .map(|(_, value)| value.clone())
+                            .ok_or_else(|| {
+                                runtime_error(
+                                    RuntimeErrorKind::MissingStructField,
+                                    ip,
+                                    format!("Struct '{}' has no field '{}'", name, field_name),
+                                )
+                            })?;
+
+                        vm.stack.push(value);
+                    }
+
                     other => {
-                        return Err(format!(
-                            "Array index must be an integer at ip={}, found {:?}",
-                            ip, other
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("GetField requires a struct, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::SetField(field_name) => {
+                // Stack order: struct, new field value.
+                let value = pop_value(&mut vm.stack, "SetField", ip)?;
+                let record = pop_value(&mut vm.stack, "SetField", ip)?;
+
+                match record {
+                    Value::Struct { name, mut fields } => {
+                        let (_, existing_value) = fields
+                            .iter_mut()
+                            .find(|(field, _)| field == &field_name)
+                            .ok_or_else(|| {
+                                runtime_error(
+                                    RuntimeErrorKind::MissingStructField,
+                                    ip,
+                                    format!("Struct '{}' has no field '{}'", name, field_name),
+                                )
+                            })?;
+
+                        *existing_value = value;
+
+                        vm.stack.push(Value::Struct { name, fields });
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("SetField requires a struct, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::ArrayLength => {
+                let value = pop_value(&mut vm.stack, "ArrayLength", ip)?;
+
+                let length = match value {
+                    Value::Array(elements) | Value::Set { elements } => {
+                        i64::try_from(elements.len()).map_err(|_| {
+                            runtime_error(
+                                RuntimeErrorKind::InvalidRuntimeState,
+                                ip,
+                                "Collection length exceeds supported integer range",
+                            )
+                        })?
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArrayLength requires an array or set, found {:?}", other),
                         ));
                     }
                 };
 
-                match array_value {
+                vm.stack.push(Value::Int(length));
+            }
+
+            OpCode::ArrayGet => {
+                // Stack order: collection, index/key.
+                let index_value = pop_value(&mut vm.stack, "ArrayGet", ip)?;
+                let collection = pop_value(&mut vm.stack, "ArrayGet", ip)?;
+
+                match collection {
                     Value::Array(elements) => {
+                        let index = match index_value {
+                            Value::Int(index) if index >= 0 => {
+                                usize::try_from(index).map_err(|_| {
+                                    runtime_error(
+                                        RuntimeErrorKind::InvalidIndex,
+                                        ip,
+                                        "Array index is too large",
+                                    )
+                                })?
+                            }
+
+                            Value::Int(index) => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Array index cannot be negative: {}", index),
+                                ));
+                            }
+
+                            other => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Array index must be an integer, found {:?}", other),
+                                ));
+                            }
+                        };
+
                         let element = elements.get(index).cloned().ok_or_else(|| {
-                            format!(
-                                "Array index out of bounds at ip={}: index {}, length {}",
+                            runtime_error(
+                                RuntimeErrorKind::IndexOutOfBounds,
                                 ip,
-                                index,
-                                elements.len()
+                                format!(
+                                    "Array index out of bounds: index {}, length {}",
+                                    index,
+                                    elements.len()
+                                ),
+                            )
+                        })?;
+
+                        vm.stack.push(element);
+                    }
+
+                    Value::Map { entries } => {
+                        if !is_valid_map_key(&index_value) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::InvalidMapKey,
+                                ip,
+                                format!("Unsupported map key type: {:?}", index_value),
+                            ));
+                        }
+
+                        if let Some((first_key, _)) = entries.first() {
+                            if !same_value_type(first_key, &index_value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "Map key type mismatch: expected {:?}, found {:?}",
+                                        first_key, index_value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        let index =
+                            map_key_position(&entries, &index_value, ip)?.ok_or_else(|| {
+                                runtime_error(
+                                    RuntimeErrorKind::MissingMapKey,
+                                    ip,
+                                    format!("Map key not found: {:?}", index_value),
+                                )
+                            })?;
+
+                        vm.stack.push(entries[index].1.clone());
+                    }
+
+                    Value::Set { elements } => {
+                        let index = match index_value {
+                            Value::Int(index) if index >= 0 => {
+                                usize::try_from(index).map_err(|_| {
+                                    runtime_error(
+                                        RuntimeErrorKind::InvalidIndex,
+                                        ip,
+                                        "Set index is too large",
+                                    )
+                                })?
+                            }
+
+                            Value::Int(index) => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Set index cannot be negative: {}", index),
+                                ));
+                            }
+
+                            other => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Set index must be an integer, found {:?}", other),
+                                ));
+                            }
+                        };
+
+                        let element = elements.get(index).cloned().ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::IndexOutOfBounds,
+                                ip,
+                                format!(
+                                    "Set index out of bounds: index {}, length {}",
+                                    index,
+                                    elements.len()
+                                ),
                             )
                         })?;
 
@@ -204,12 +678,589 @@ pub fn execute_with_output_and_limit(
                     }
 
                     other => {
-                        return Err(format!(
-                            "ArrayGet requires an array at ip={}, found {:?}",
-                            ip, other
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArrayGet requires an array, map or set, found {:?}", other),
                         ));
                     }
                 }
+            }
+
+            OpCode::TupleGet(index) => {
+                let tuple = pop_value(&mut vm.stack, "TupleGet", ip)?;
+
+                match tuple {
+                    Value::Tuple(elements) => {
+                        let element = elements.get(index).cloned().ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::IndexOutOfBounds,
+                                ip,
+                                format!(
+                                    "Tuple index out of bounds: index {}, length {}",
+                                    index,
+                                    elements.len()
+                                ),
+                            )
+                        })?;
+
+                        vm.stack.push(element);
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("TupleGet requires a tuple, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::ArraySet => {
+                // Stack order: collection, index/key, value.
+                let value = pop_value(&mut vm.stack, "ArraySet", ip)?;
+                let index_value = pop_value(&mut vm.stack, "ArraySet", ip)?;
+                let collection = pop_value(&mut vm.stack, "ArraySet", ip)?;
+
+                match collection {
+                    Value::Array(mut elements) => {
+                        let index = match index_value {
+                            Value::Int(index) if index >= 0 => {
+                                usize::try_from(index).map_err(|_| {
+                                    runtime_error(
+                                        RuntimeErrorKind::InvalidIndex,
+                                        ip,
+                                        "Array index is too large",
+                                    )
+                                })?
+                            }
+
+                            Value::Int(index) => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Array index cannot be negative: {}", index),
+                                ));
+                            }
+
+                            other => {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::InvalidIndex,
+                                    ip,
+                                    format!("Array index must be an integer, found {:?}", other),
+                                ));
+                            }
+                        };
+
+                        let length = elements.len();
+
+                        let element = elements.get_mut(index).ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::IndexOutOfBounds,
+                                ip,
+                                format!(
+                                    "Array index out of bounds: index {}, length {}",
+                                    index, length
+                                ),
+                            )
+                        })?;
+
+                        if !same_value_type(element, &value) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "ArraySet type mismatch: expected {:?}, found {:?}",
+                                    element, value
+                                ),
+                            ));
+                        }
+
+                        *element = value;
+                        vm.stack.push(Value::Array(elements));
+                    }
+
+                    Value::Map { mut entries } => {
+                        if !is_valid_map_key(&index_value) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::InvalidMapKey,
+                                ip,
+                                format!("Unsupported map key type: {:?}", index_value),
+                            ));
+                        }
+
+                        if let Some((first_key, first_value)) = entries.first() {
+                            if !same_value_type(first_key, &index_value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "Map key type mismatch: expected {:?}, found {:?}",
+                                        first_key, index_value
+                                    ),
+                                ));
+                            }
+
+                            if !same_value_type(first_value, &value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "Map value type mismatch: expected {:?}, found {:?}",
+                                        first_value, value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        if let Some(index) = map_key_position(&entries, &index_value, ip)? {
+                            entries[index].1 = value;
+                        } else {
+                            entries.push((index_value, value));
+                        }
+
+                        vm.stack.push(Value::Map { entries });
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArraySet requires an array or map, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::MapDelete => {
+                // Stack order: map, key.
+                let key = pop_value(&mut vm.stack, "MapDelete", ip)?;
+                let map = pop_value(&mut vm.stack, "MapDelete", ip)?;
+
+                if !is_valid_map_key(&key) {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidMapKey,
+                        ip,
+                        format!("Unsupported map key type: {:?}", key),
+                    ));
+                }
+
+                match map {
+                    Value::Map { mut entries } => {
+                        if let Some((first_key, _)) = entries.first() {
+                            if !same_value_type(first_key, &key) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "Map key type mismatch: expected {:?}, found {:?}",
+                                        first_key, key
+                                    ),
+                                ));
+                            }
+                        }
+
+                        let removed = if let Some(index) = map_key_position(&entries, &key, ip)? {
+                            entries.remove(index);
+                            true
+                        } else {
+                            false
+                        };
+
+                        vm.stack.push(Value::Map { entries });
+                        vm.stack.push(Value::Bool(removed));
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("MapDelete requires a map, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::ArrayPush => {
+                let value = pop_value(&mut vm.stack, "ArrayPush", ip)?;
+                let array = pop_value(&mut vm.stack, "ArrayPush", ip)?;
+
+                match array {
+                    Value::Array(mut elements) => {
+                        if let Some(first) = elements.first() {
+                            if !same_value_type(first, &value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "ArrayPush type mismatch: expected {:?}, found {:?}",
+                                        first, value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        elements.push(value);
+                        vm.stack.push(Value::Array(elements));
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArrayPush requires an array, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::ArrayPop => {
+                let array = pop_value(&mut vm.stack, "ArrayPop", ip)?;
+
+                match array {
+                    Value::Array(mut elements) => {
+                        let value = elements.pop().ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::InvalidCollectionOperation,
+                                ip,
+                                "Cannot pop from an empty array",
+                            )
+                        })?;
+
+                        vm.stack.push(Value::Array(elements));
+                        vm.stack.push(value);
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArrayPop requires an array, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::ArrayContains => {
+                // Stack order: collection, value.
+                let value = pop_value(&mut vm.stack, "ArrayContains", ip)?;
+                let collection = pop_value(&mut vm.stack, "ArrayContains", ip)?;
+
+                match collection {
+                    Value::Array(elements) => {
+                        let mut found = false;
+
+                        for element in &elements {
+                            if values_equal(element, &value, ip)? {
+                                found = true;
+                                break;
+                            }
+                        }
+
+                        vm.stack.push(Value::Bool(found));
+                    }
+
+                    Value::Set { elements } => {
+                        if !is_valid_set_element(&value) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::InvalidCollectionOperation,
+                                ip,
+                                format!("Unsupported set membership value: {:?}", value),
+                            ));
+                        }
+
+                        if let Some(first) = elements.first() {
+                            if !same_value_type(first, &value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "Set membership type mismatch: expected {:?}, found {:?}",
+                                        first, value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        let mut found = false;
+
+                        for element in &elements {
+                            if values_equal(element, &value, ip)? {
+                                found = true;
+                                break;
+                            }
+                        }
+
+                        vm.stack.push(Value::Bool(found));
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("ArrayContains requires an array or set, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::SetInsert => {
+                // Stack order: set, value.
+                let value = pop_value(&mut vm.stack, "SetInsert", ip)?;
+                let set = pop_value(&mut vm.stack, "SetInsert", ip)?;
+
+                if !is_valid_set_element(&value) {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidCollectionOperation,
+                        ip,
+                        format!("Unsupported set insertion value: {:?}", value),
+                    ));
+                }
+
+                match set {
+                    Value::Set { mut elements } => {
+                        if let Some(first) = elements.first() {
+                            if !same_value_type(first, &value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "SetInsert type mismatch: expected {:?}, found {:?}",
+                                        first, value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        let key = set_element_key(&value, ip)?;
+                        let mut keys = HashSet::with_capacity(elements.len());
+
+                        for element in &elements {
+                            keys.insert(set_element_key(element, ip)?);
+                        }
+
+                        if keys.insert(key) {
+                            elements.push(value);
+                        }
+
+                        vm.stack.push(Value::Set { elements });
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("SetInsert requires a set, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::SetRemove => {
+                // Stack order: set, value.
+                let value = pop_value(&mut vm.stack, "SetRemove", ip)?;
+                let set = pop_value(&mut vm.stack, "SetRemove", ip)?;
+
+                if !is_valid_set_element(&value) {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidCollectionOperation,
+                        ip,
+                        format!("Unsupported set removal value: {:?}", value),
+                    ));
+                }
+
+                match set {
+                    Value::Set { mut elements } => {
+                        if let Some(first) = elements.first() {
+                            if !same_value_type(first, &value) {
+                                return Err(runtime_error(
+                                    RuntimeErrorKind::TypeMismatch,
+                                    ip,
+                                    format!(
+                                        "SetRemove type mismatch: expected {:?}, found {:?}",
+                                        first, value
+                                    ),
+                                ));
+                            }
+                        }
+
+                        let target = set_element_key(&value, ip)?;
+                        let mut index = None;
+
+                        for (position, element) in elements.iter().enumerate() {
+                            if set_element_key(element, ip)? == target {
+                                index = Some(position);
+                                break;
+                            }
+                        }
+
+                        let removed = if let Some(index) = index {
+                            elements.remove(index);
+                            true
+                        } else {
+                            false
+                        };
+
+                        vm.stack.push(Value::Set { elements });
+                        vm.stack.push(Value::Bool(removed));
+                    }
+
+                    other => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("SetRemove requires a set, found {:?}", other),
+                        ));
+                    }
+                }
+            }
+
+            OpCode::SetUnion => {
+                let (left, right) = pop_binary_operands(&mut vm.stack, "SetUnion", ip)?;
+
+                let (left, right) = match (left, right) {
+                    (Value::Set { elements: left }, Value::Set { elements: right }) => {
+                        (left, right)
+                    }
+
+                    (left, right) => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!(
+                                "SetUnion requires two sets, found {:?} and {:?}",
+                                left, right
+                            ),
+                        ));
+                    }
+                };
+
+                let mut result = left;
+
+                let mut keys: HashSet<SetElementKey> = result
+                    .iter()
+                    .map(|element| set_element_key(element, ip))
+                    .collect::<RuntimeResult<_>>()?;
+
+                for element in right {
+                    if let Some(first) = result.first() {
+                        if !same_value_type(first, &element) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "SetUnion element type mismatch: {:?} and {:?}",
+                                    first, element
+                                ),
+                            ));
+                        }
+                    }
+
+                    if keys.insert(set_element_key(&element, ip)?) {
+                        result.push(element);
+                    }
+                }
+
+                vm.stack.push(Value::Set { elements: result });
+            }
+
+            OpCode::SetIntersection => {
+                let (left, right) = pop_binary_operands(&mut vm.stack, "SetIntersection", ip)?;
+
+                let (left, right) = match (left, right) {
+                    (Value::Set { elements: left }, Value::Set { elements: right }) => {
+                        (left, right)
+                    }
+
+                    (left, right) => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!(
+                                "SetIntersection requires two sets, found {:?} and {:?}",
+                                left, right
+                            ),
+                        ));
+                    }
+                };
+
+                let right_keys: HashSet<SetElementKey> = right
+                    .iter()
+                    .map(|element| set_element_key(element, ip))
+                    .collect::<RuntimeResult<_>>()?;
+
+                let mut result = Vec::new();
+
+                for element in left {
+                    if let Some(first) = right.first() {
+                        if !same_value_type(first, &element) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "SetIntersection element type mismatch: {:?} and {:?}",
+                                    first, element
+                                ),
+                            ));
+                        }
+                    }
+
+                    if right_keys.contains(&set_element_key(&element, ip)?) {
+                        result.push(element);
+                    }
+                }
+
+                vm.stack.push(Value::Set { elements: result });
+            }
+
+            OpCode::SetDifference => {
+                let (left, right) = pop_binary_operands(&mut vm.stack, "SetDifference", ip)?;
+
+                let (left, right) = match (left, right) {
+                    (Value::Set { elements: left }, Value::Set { elements: right }) => {
+                        (left, right)
+                    }
+
+                    (left, right) => {
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!(
+                                "SetDifference requires two sets, found {:?} and {:?}",
+                                left, right
+                            ),
+                        ));
+                    }
+                };
+
+                let right_keys: HashSet<SetElementKey> = right
+                    .iter()
+                    .map(|element| set_element_key(element, ip))
+                    .collect::<RuntimeResult<_>>()?;
+
+                let mut result = Vec::new();
+
+                for element in left {
+                    if let Some(first) = right.first() {
+                        if !same_value_type(first, &element) {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::TypeMismatch,
+                                ip,
+                                format!(
+                                    "SetDifference element type mismatch: {:?} and {:?}",
+                                    first, element
+                                ),
+                            ));
+                        }
+                    }
+
+                    if !right_keys.contains(&set_element_key(&element, ip)?) {
+                        result.push(element);
+                    }
+                }
+
+                vm.stack.push(Value::Set { elements: result });
             }
 
             // -------------------------------------------------
@@ -219,25 +1270,40 @@ pub fn execute_with_output_and_limit(
                 let value = pop_value(&mut vm.stack, "DefineVar", ip)?;
 
                 if let Some(frame) = call_stack.last_mut() {
-                    let current_scope = frame
-                        .scopes
-                        .last_mut()
-                        .ok_or_else(|| format!("Function has no active scope at ip={}", ip))?;
+                    let current_scope = frame.scopes.last_mut().ok_or_else(|| {
+                        runtime_error(
+                            RuntimeErrorKind::ScopeError,
+                            ip,
+                            "Function has no active scope",
+                        )
+                    })?;
 
                     if current_scope.contains_key(&name) {
-                        return Err(format!("Duplicate local variable '{}' at ip={}", name, ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DuplicateVariable,
+                            ip,
+                            format!("Duplicate local variable '{}'", name),
+                        ));
                     }
 
                     current_scope.insert(name, value);
                 } else if let Some(current_scope) = vm.scopes.last_mut() {
                     if current_scope.contains_key(&name) {
-                        return Err(format!("Duplicate scoped variable '{}' at ip={}", name, ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DuplicateVariable,
+                            ip,
+                            format!("Duplicate scoped variable '{}'", name),
+                        ));
                     }
 
                     current_scope.insert(name, value);
                 } else {
                     if vm.variables.contains_key(&name) {
-                        return Err(format!("Duplicate global variable '{}' at ip={}", name, ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DuplicateVariable,
+                            ip,
+                            format!("Duplicate global variable '{}'", name),
+                        ));
                     }
 
                     vm.variables.insert(name, value);
@@ -246,11 +1312,9 @@ pub fn execute_with_output_and_limit(
 
             OpCode::StoreVar(name) => {
                 let value = pop_value(&mut vm.stack, "StoreVar", ip)?;
-
                 let mut stored = false;
 
                 if let Some(frame) = call_stack.last_mut() {
-                    // Search function-local scopes first.
                     for scope in frame.scopes.iter_mut().rev() {
                         if let Some(existing) = scope.get_mut(&name) {
                             *existing = value.clone();
@@ -259,7 +1323,6 @@ pub fn execute_with_output_and_limit(
                         }
                     }
 
-                    // Then search global variables.
                     if !stored {
                         if let Some(existing) = vm.variables.get_mut(&name) {
                             *existing = value.clone();
@@ -267,17 +1330,18 @@ pub fn execute_with_output_and_limit(
                         }
                     }
 
-                    // If no variable exists, create it in the current function scope.
                     if !stored {
-                        let current_scope = frame
-                            .scopes
-                            .last_mut()
-                            .ok_or_else(|| format!("Function has no active scope at ip={}", ip))?;
+                        let current_scope = frame.scopes.last_mut().ok_or_else(|| {
+                            runtime_error(
+                                RuntimeErrorKind::ScopeError,
+                                ip,
+                                "Function has no active scope",
+                            )
+                        })?;
 
                         current_scope.insert(name, value);
                     }
                 } else {
-                    // Main execution: search active global lexical scopes.
                     for scope in vm.scopes.iter_mut().rev() {
                         if let Some(existing) = scope.get_mut(&name) {
                             *existing = value.clone();
@@ -286,7 +1350,6 @@ pub fn execute_with_output_and_limit(
                         }
                     }
 
-                    // Then search global variables.
                     if !stored {
                         if let Some(existing) = vm.variables.get_mut(&name) {
                             *existing = value.clone();
@@ -294,7 +1357,6 @@ pub fn execute_with_output_and_limit(
                         }
                     }
 
-                    // Otherwise, create the variable in the current global scope.
                     if !stored {
                         if let Some(current_scope) = vm.scopes.last_mut() {
                             current_scope.insert(name, value);
@@ -319,10 +1381,17 @@ pub fn execute_with_output_and_limit(
                         .find_map(|scope| scope.get(&name).cloned())
                 }
                 .or_else(|| vm.variables.get(&name).cloned())
-                .ok_or_else(|| format!("Undefined variable '{}' at ip={}", name, ip))?;
+                .ok_or_else(|| {
+                    runtime_error(
+                        RuntimeErrorKind::UndefinedVariable,
+                        ip,
+                        format!("Undefined variable '{}'", name),
+                    )
+                })?;
 
                 vm.stack.push(value);
             }
+
             // -------------------------------------------------
             // Control flow
             // -------------------------------------------------
@@ -337,53 +1406,60 @@ pub fn execute_with_output_and_limit(
             OpCode::ExitScope => {
                 if let Some(frame) = call_stack.last_mut() {
                     if frame.scopes.len() <= 1 {
-                        return Err(format!(
-                            "Cannot exit the function's base scope at ip={}",
-                            ip
+                        return Err(runtime_error(
+                            RuntimeErrorKind::ScopeError,
+                            ip,
+                            "Cannot exit the base function scope",
                         ));
                     }
 
                     frame.scopes.pop();
                 } else {
-                    vm.scopes
-                        .pop()
-                        .ok_or_else(|| format!("No active global scope to exit at ip={}", ip))?;
+                    vm.scopes.pop().ok_or_else(|| {
+                        runtime_error(
+                            RuntimeErrorKind::ScopeError,
+                            ip,
+                            "No active global scope to exit",
+                        )
+                    })?;
                 }
             }
 
             OpCode::Jump(target) => {
                 if target > vm.instructions.len() {
-                    return Err(format!("Invalid jump target {} at ip={}", target, ip));
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidJumpTarget,
+                        ip,
+                        format!("Invalid jump target {}", target),
+                    ));
                 }
 
                 next_ip = target;
             }
 
             OpCode::JumpIfFalse(target) => {
-                // Validate the destination before changing execution flow.
                 if target > vm.instructions.len() {
-                    return Err(format!(
-                        "Invalid conditional jump target {} at ip={}",
-                        target, ip
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidJumpTarget,
+                        ip,
+                        format!("Invalid jump target {}", target),
                     ));
                 }
 
-                // Consume the condition from the operand stack.
                 let condition = pop_value(&mut vm.stack, "JumpIfFalse", ip)?;
 
                 match condition {
-                    Value::Bool(false) => {
-                        next_ip = target;
-                    }
-
-                    Value::Bool(true) => {
-                        // Continue with the next instruction.
-                    }
+                    Value::Bool(false) => next_ip = target,
+                    Value::Bool(true) => {}
 
                     other => {
-                        return Err(format!(
-                            "JumpIfFalse requires a Boolean condition at ip={}, found {:?}",
-                            ip, other
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!(
+                                "JumpIfFalse requires a Boolean condition, found {:?}",
+                                other
+                            ),
                         ));
                     }
                 }
@@ -397,29 +1473,34 @@ pub fn execute_with_output_and_limit(
                 argument_count,
             } => {
                 if target >= vm.instructions.len() {
-                    return Err(format!(
-                        "Invalid function entry point {} at ip={}",
-                        target, ip
+                    return Err(runtime_error(
+                        RuntimeErrorKind::InvalidCallTarget,
+                        ip,
+                        format!("Invalid function entry point {}", target),
                     ));
                 }
 
                 if vm.stack.len() < argument_count {
-                    return Err(format!(
-                        "Stack underflow on Call: expected {} arguments, found {} at ip={}",
-                        argument_count,
-                        vm.stack.len(),
-                        ip
+                    return Err(runtime_error(
+                        RuntimeErrorKind::StackUnderflow,
+                        ip,
+                        format!(
+                            "Call requires {} arguments, but the stack contains {} values",
+                            argument_count,
+                            vm.stack.len()
+                        ),
+                    ));
+                }
+
+                if call_stack.len() >= MAX_CALL_DEPTH {
+                    return Err(runtime_error(
+                        RuntimeErrorKind::CallDepthExceeded,
+                        ip,
+                        format!("Maximum function call depth ({}) exceeded", MAX_CALL_DEPTH),
                     ));
                 }
 
                 let stack_base = vm.stack.len() - argument_count;
-
-                if call_stack.len() >= MAX_CALL_DEPTH {
-                    return Err(format!(
-                        "Maximum function call depth ({}) exceeded at ip={}",
-                        MAX_CALL_DEPTH, ip
-                    ));
-                }
 
                 call_stack.push(CallFrame {
                     return_ip: ip + 1,
@@ -427,27 +1508,29 @@ pub fn execute_with_output_and_limit(
                     scopes: vec![HashMap::new()],
                 });
 
-                // The function prologue binds its arguments.
-                // It executes at the target instruction.
                 next_ip = target;
             }
 
             OpCode::Return => {
-                let frame = call_stack
-                    .pop()
-                    .ok_or_else(|| format!("Return outside a function at ip={}", ip))?;
+                let frame = call_stack.pop().ok_or_else(|| {
+                    runtime_error(
+                        RuntimeErrorKind::ReturnOutsideFunction,
+                        ip,
+                        "Return outside a function",
+                    )
+                })?;
 
                 if vm.stack.len() <= frame.stack_base {
-                    return Err(format!("Function returned without a result at ip={}", ip));
+                    return Err(runtime_error(
+                        RuntimeErrorKind::MissingReturnValue,
+                        ip,
+                        "Function returned without a result",
+                    ));
                 }
 
                 let return_value = pop_value(&mut vm.stack, "Return", ip)?;
 
-                // Remove any remaining temporary values belonging
-                // to this invocation.
                 vm.stack.truncate(frame.stack_base);
-
-                // Place the result where the caller expects it.
                 vm.stack.push(return_value);
 
                 next_ip = frame.return_ip;
@@ -490,24 +1573,22 @@ pub fn execute_with_output_and_limit(
             // -------------------------------------------------
             OpCode::Equal => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "Equal", ip)?;
-                vm.stack.push(Value::Bool(values_equal(&a, &b)?));
+                vm.stack.push(Value::Bool(values_equal(&a, &b, ip)?));
             }
 
             OpCode::NotEqual => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "NotEqual", ip)?;
-                vm.stack.push(Value::Bool(!values_equal(&a, &b)?));
+                vm.stack.push(Value::Bool(!values_equal(&a, &b, ip)?));
             }
 
             OpCode::LessThan => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "LessThan", ip)?;
-
                 vm.stack
                     .push(Value::Bool(compare_values(&a, &b, Comparison::Less, ip)?));
             }
 
             OpCode::GreaterThan => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "GreaterThan", ip)?;
-
                 vm.stack.push(Value::Bool(compare_values(
                     &a,
                     &b,
@@ -518,7 +1599,6 @@ pub fn execute_with_output_and_limit(
 
             OpCode::LessThanOrEqual => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "LessThanOrEqual", ip)?;
-
                 vm.stack.push(Value::Bool(compare_values(
                     &a,
                     &b,
@@ -529,7 +1609,6 @@ pub fn execute_with_output_and_limit(
 
             OpCode::GreaterThanOrEqual => {
                 let (a, b) = pop_binary_operands(&mut vm.stack, "GreaterThanOrEqual", ip)?;
-
                 vm.stack.push(Value::Bool(compare_values(
                     &a,
                     &b,
@@ -550,7 +1629,11 @@ pub fn execute_with_output_and_limit(
                     }
 
                     (a, b) => {
-                        return Err(format!("Type error on And at ip={}: {:?}, {:?}", ip, a, b));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("Type error on And: {:?}, {:?}", a, b),
+                        ));
                     }
                 }
             }
@@ -564,7 +1647,11 @@ pub fn execute_with_output_and_limit(
                     }
 
                     (a, b) => {
-                        return Err(format!("Type error on Or at ip={}: {:?}, {:?}", ip, a, b));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::TypeMismatch,
+                            ip,
+                            format!("Type error on Or: {:?}, {:?}", a, b),
+                        ));
                     }
                 }
             }
@@ -576,18 +1663,33 @@ pub fn execute_with_output_and_limit(
                 let value = pop_value(&mut vm.stack, "Negate", ip)?;
 
                 let result = match value {
-                    Value::Int(value) => Value::Int(
-                        value
-                            .checked_neg()
-                            .ok_or_else(|| format!("Integer overflow on Negate at ip={}", ip))?,
-                    ),
+                    Value::Int(value) => Value::Int(value.checked_neg().ok_or_else(|| {
+                        runtime_error(
+                            RuntimeErrorKind::ArithmeticOverflow,
+                            ip,
+                            "Integer overflow on Negate",
+                        )
+                    })?),
 
-                    Value::Float(value) => Value::Float(-value),
+                    Value::Float(value) => {
+                        let result = -value;
+
+                        if !result.is_finite() {
+                            return Err(runtime_error(
+                                RuntimeErrorKind::NonFiniteFloat,
+                                ip,
+                                "Negate produced a non-finite floating-point value",
+                            ));
+                        }
+
+                        Value::Float(result)
+                    }
 
                     other => {
-                        return Err(format!(
-                            "Invalid operand for Negate at ip={}: {:?}",
-                            ip, other
+                        return Err(runtime_error(
+                            RuntimeErrorKind::InvalidOperand,
+                            ip,
+                            format!("Invalid operand for Negate: {:?}", other),
                         ));
                     }
                 };
@@ -604,7 +1706,11 @@ pub fn execute_with_output_and_limit(
                     }
 
                     other => {
-                        return Err(format!("Invalid operand for Not at ip={}: {:?}", ip, other));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::InvalidOperand,
+                            ip,
+                            format!("Invalid operand for Not: {:?}", other),
+                        ));
                     }
                 }
             }
@@ -624,14 +1730,18 @@ pub fn execute_with_output_and_limit(
     }
 
     if !call_stack.is_empty() {
-        return Err("Execution ended with unfinished function calls".to_string());
+        return Err(RuntimeError::new(
+            RuntimeErrorKind::InvalidControlFlow,
+            None,
+            "Execution ended with unfinished function calls",
+        ));
     }
 
     Ok(output)
 }
 
 /// Preserve the original console-oriented execute interface.
-pub fn execute(vm: &mut AVM, _bytecode: Vec<u8>) -> Result<(), String> {
+pub fn execute(vm: &mut AVM, _bytecode: Vec<u8>) -> RuntimeResult<()> {
     let output = execute_with_output(vm)?;
     print!("{}", output);
     Ok(())
@@ -641,23 +1751,32 @@ pub fn execute(vm: &mut AVM, _bytecode: Vec<u8>) -> Result<(), String> {
 // Stack helpers
 // -------------------------------------------------------------
 
-fn pop_value(stack: &mut Vec<Value>, operation: &str, ip: usize) -> Result<Value, String> {
-    stack
-        .pop()
-        .ok_or_else(|| format!("Stack underflow on {} at ip={}", operation, ip))
+fn pop_value(stack: &mut Vec<Value>, operation: &str, ip: usize) -> RuntimeResult<Value> {
+    stack.pop().ok_or_else(|| {
+        runtime_error(
+            RuntimeErrorKind::StackUnderflow,
+            ip,
+            format!("Stack underflow on {}", operation),
+        )
+    })
 }
 
 fn pop_binary_operands(
     stack: &mut Vec<Value>,
     operation: &str,
     ip: usize,
-) -> Result<(Value, Value), String> {
+) -> RuntimeResult<(Value, Value)> {
     if stack.len() < 2 {
-        return Err(format!("Stack underflow on {} at ip={}", operation, ip));
+        return Err(runtime_error(
+            RuntimeErrorKind::StackUnderflow,
+            ip,
+            format!("Stack underflow on {}", operation),
+        ));
     }
 
-    let right = stack.pop().unwrap();
-    let left = stack.pop().unwrap();
+    // The length check above guarantees both pops succeed.
+    let right = stack.pop().expect("stack length checked");
+    let left = stack.pop().expect("stack length checked");
 
     Ok((left, right))
 }
@@ -675,7 +1794,7 @@ enum Arithmetic {
     Modulo,
 }
 
-fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Value, String> {
+fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> RuntimeResult<Value> {
     match (a, b) {
         (Value::Int(a), Value::Int(b)) => {
             let result = match operation {
@@ -685,7 +1804,11 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
 
                 Arithmetic::Divide => {
                     if b == 0 {
-                        return Err(format!("Division by zero at ip={}", ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DivisionByZero,
+                            ip,
+                            "Division by zero",
+                        ));
                     }
 
                     a.checked_div(b)
@@ -693,16 +1816,24 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
 
                 Arithmetic::Modulo => {
                     if b == 0 {
-                        return Err(format!("Modulo by zero at ip={}", ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::ModuloByZero,
+                            ip,
+                            "Modulo by zero",
+                        ));
                     }
 
                     a.checked_rem(b)
                 }
             };
 
-            result
-                .map(Value::Int)
-                .ok_or_else(|| format!("Integer arithmetic error at ip={}", ip))
+            result.map(Value::Int).ok_or_else(|| {
+                runtime_error(
+                    RuntimeErrorKind::ArithmeticOverflow,
+                    ip,
+                    "Integer arithmetic overflow",
+                )
+            })
         }
 
         (Value::Float(a), Value::Float(b)) => {
@@ -713,7 +1844,11 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
 
                 Arithmetic::Divide => {
                     if b == 0.0 {
-                        return Err(format!("Division by zero at ip={}", ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::DivisionByZero,
+                            ip,
+                            "Division by zero",
+                        ));
                     }
 
                     a / b
@@ -721,7 +1856,11 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
 
                 Arithmetic::Modulo => {
                     if b == 0.0 {
-                        return Err(format!("Modulo by zero at ip={}", ip));
+                        return Err(runtime_error(
+                            RuntimeErrorKind::ModuloByZero,
+                            ip,
+                            "Modulo by zero",
+                        ));
                     }
 
                     a % b
@@ -729,7 +1868,11 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
             };
 
             if !result.is_finite() {
-                return Err(format!("Non-finite floating-point result at ip={}", ip));
+                return Err(runtime_error(
+                    RuntimeErrorKind::NonFiniteFloat,
+                    ip,
+                    "Non-finite floating-point result",
+                ));
             }
 
             Ok(Value::Float(result))
@@ -743,9 +1886,10 @@ fn arithmetic(a: Value, b: Value, operation: Arithmetic, ip: usize) -> Result<Va
             arithmetic(Value::Float(a), Value::Float(b as f64), operation, ip)
         }
 
-        (a, b) => Err(format!(
-            "Invalid arithmetic operands at ip={}: {:?}, {:?}",
-            ip, a, b
+        (a, b) => Err(runtime_error(
+            RuntimeErrorKind::InvalidOperand,
+            ip,
+            format!("Invalid arithmetic operands: {:?}, {:?}", a, b),
         )),
     }
 }
@@ -762,30 +1906,83 @@ enum Comparison {
     GreaterOrEqual,
 }
 
-fn compare_values(a: &Value, b: &Value, operation: Comparison, ip: usize) -> Result<bool, String> {
-    let (a, b) = match (a, b) {
-        (Value::Int(a), Value::Int(b)) => (*a as f64, *b as f64),
-        (Value::Float(a), Value::Float(b)) => (*a, *b),
-        (Value::Int(a), Value::Float(b)) => (*a as f64, *b),
-        (Value::Float(a), Value::Int(b)) => (*a, *b as f64),
+fn compare_values(a: &Value, b: &Value, operation: Comparison, ip: usize) -> RuntimeResult<bool> {
+    let ordering = match (a, b) {
+        (Value::Int(a), Value::Int(b)) => a.cmp(b),
+
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).ok_or_else(|| {
+            runtime_error(
+                RuntimeErrorKind::InvalidOperand,
+                ip,
+                "Cannot order non-finite floating-point values",
+            )
+        })?,
+
+        (Value::Int(a), Value::Float(b)) => (*a as f64).partial_cmp(b).ok_or_else(|| {
+            runtime_error(
+                RuntimeErrorKind::InvalidOperand,
+                ip,
+                "Cannot order non-finite floating-point values",
+            )
+        })?,
+
+        (Value::Float(a), Value::Int(b)) => a.partial_cmp(&(*b as f64)).ok_or_else(|| {
+            runtime_error(
+                RuntimeErrorKind::InvalidOperand,
+                ip,
+                "Cannot order non-finite floating-point values",
+            )
+        })?,
 
         _ => {
-            return Err(format!(
-                "Invalid comparison operands at ip={}: {:?}, {:?}",
-                ip, a, b
+            return Err(runtime_error(
+                RuntimeErrorKind::InvalidOperand,
+                ip,
+                format!("Invalid comparison operands: {:?}, {:?}", a, b),
             ));
         }
     };
 
     Ok(match operation {
-        Comparison::Less => a < b,
-        Comparison::Greater => a > b,
-        Comparison::LessOrEqual => a <= b,
-        Comparison::GreaterOrEqual => a >= b,
+        Comparison::Less => ordering.is_lt(),
+        Comparison::Greater => ordering.is_gt(),
+        Comparison::LessOrEqual => ordering.is_le(),
+        Comparison::GreaterOrEqual => ordering.is_ge(),
     })
 }
 
-fn values_equal(a: &Value, b: &Value) -> Result<bool, String> {
+/// Set elements must be immutable primitive values with stable equality.
+fn is_valid_set_element(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Str(_) | Value::Int(_) | Value::Bool(_) | Value::Char(_)
+    )
+}
+
+/// Map keys must be immutable, hashable primitive values.
+fn is_valid_map_key(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Str(_) | Value::Int(_) | Value::Bool(_) | Value::Char(_)
+    )
+}
+
+/// Find a map key using the language's value equality rules.
+fn map_key_position(
+    entries: &[(Value, Value)],
+    key: &Value,
+    ip: usize,
+) -> RuntimeResult<Option<usize>> {
+    for (index, (existing_key, _)) in entries.iter().enumerate() {
+        if values_equal(existing_key, key, ip)? {
+            return Ok(Some(index));
+        }
+    }
+
+    Ok(None)
+}
+
+fn values_equal(a: &Value, b: &Value, ip: usize) -> RuntimeResult<bool> {
     match (a, b) {
         (Value::Int(a), Value::Int(b)) => Ok(a == b),
         (Value::Float(a), Value::Float(b)) => Ok(a == b),
@@ -802,7 +1999,7 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, String> {
             }
 
             for (left, right) in a.iter().zip(b.iter()) {
-                if !values_equal(left, right)? {
+                if !values_equal(left, right, ip)? {
                     return Ok(false);
                 }
             }
@@ -810,9 +2007,125 @@ fn values_equal(a: &Value, b: &Value) -> Result<bool, String> {
             Ok(true)
         }
 
-        _ => Err(format!(
-            "Cannot compare incompatible values: {:?} and {:?}",
-            a, b
+        (Value::Tuple(a), Value::Tuple(b)) => {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+
+            for (left, right) in a.iter().zip(b.iter()) {
+                if !values_equal(left, right, ip)? {
+                    return Ok(false);
+                }
+            }
+
+            Ok(true)
+        }
+
+        (
+            Value::Struct {
+                name: left_name,
+                fields: left_fields,
+            },
+            Value::Struct {
+                name: right_name,
+                fields: right_fields,
+            },
+        ) => {
+            if left_name != right_name || left_fields.len() != right_fields.len() {
+                return Ok(false);
+            }
+
+            for (field_name, left_value) in left_fields {
+                let Some((_, right_value)) = right_fields
+                    .iter()
+                    .find(|(right_name, _)| right_name.as_str() == field_name.as_str())
+                else {
+                    return Ok(false);
+                };
+
+                if !values_equal(left_value, right_value, ip)? {
+                    return Ok(false);
+                }
+            }
+
+            Ok(true)
+        }
+
+        (Value::Map { entries: a }, Value::Map { entries: b }) => {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+
+            for (left_key, left_value) in a {
+                let Some(index) = map_key_position(b, left_key, ip)? else {
+                    return Ok(false);
+                };
+
+                let right_value = &b[index].1;
+
+                if !values_equal(left_value, right_value, ip)? {
+                    return Ok(false);
+                }
+            }
+
+            Ok(true)
+        }
+
+        (Value::Set { elements: a }, Value::Set { elements: b }) => {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+
+            for left in a {
+                let mut found = false;
+
+                for right in b {
+                    if values_equal(left, right, ip)? {
+                        found = true;
+                        break;
+                    }
+                }
+
+                if !found {
+                    return Ok(false);
+                }
+            }
+
+            Ok(true)
+        }
+
+        (
+            Value::Enum {
+                enum_name: left_enum,
+                variant: left_variant,
+                payload: left_payload,
+            },
+            Value::Enum {
+                enum_name: right_enum,
+                variant: right_variant,
+                payload: right_payload,
+            },
+        ) => {
+            if left_enum != right_enum
+                || left_variant != right_variant
+                || left_payload.len() != right_payload.len()
+            {
+                return Ok(false);
+            }
+
+            for (left, right) in left_payload.iter().zip(right_payload.iter()) {
+                if !values_equal(left, right, ip)? {
+                    return Ok(false);
+                }
+            }
+
+            Ok(true)
+        }
+
+        _ => Err(runtime_error(
+            RuntimeErrorKind::IncompatibleValues,
+            ip,
+            format!("Cannot compare incompatible values: {:?} and {:?}", a, b),
         )),
     }
 }
@@ -841,6 +2154,40 @@ fn same_value_type(a: &Value, b: &Value) -> bool {
             }
         }
 
+        (Value::Tuple(a), Value::Tuple(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(left, right)| same_value_type(left, right))
+        }
+
+        (Value::Struct { name: left, .. }, Value::Struct { name: right, .. }) => left == right,
+
+        (Value::Map { entries: a }, Value::Map { entries: b }) => match (a.first(), b.first()) {
+            (Some((a_key, a_value)), Some((b_key, b_value))) => {
+                same_value_type(a_key, b_key) && same_value_type(a_value, b_value)
+            }
+
+            (None, None) => true,
+
+            _ => false,
+        },
+
+        (Value::Set { elements: a }, Value::Set { elements: b }) => match (a.first(), b.first()) {
+            (Some(a_first), Some(b_first)) => same_value_type(a_first, b_first),
+            (None, None) => true,
+            _ => false,
+        },
+
+        (
+            Value::Enum {
+                enum_name: left, ..
+            },
+            Value::Enum {
+                enum_name: right, ..
+            },
+        ) => left == right,
+
         _ => false,
     }
 }
@@ -865,6 +2212,57 @@ fn format_value(value: &Value) -> String {
             let formatted: Vec<String> = elements.iter().map(format_value).collect();
 
             format!("[{}]", formatted.join(", "))
+        }
+
+        Value::Tuple(elements) => {
+            let formatted: Vec<String> = elements.iter().map(format_value).collect();
+
+            format!("({})", formatted.join(", "))
+        }
+
+        Value::Struct { name, fields } => {
+            let formatted: Vec<String> = fields
+                .iter()
+                .map(|(field, value)| format!("{}: {}", field, format_value(value)))
+                .collect();
+
+            format!("{} {{ {} }}", name, formatted.join(", "))
+        }
+
+        Value::Map { entries } => {
+            let formatted: Vec<String> = entries
+                .iter()
+                .map(|(key, value)| {
+                    let formatted_key = match key {
+                        Value::Str(key) => format!("{:?}", key),
+                        other => format_value(other),
+                    };
+
+                    format!("{}: {}", formatted_key, format_value(value))
+                })
+                .collect();
+
+            format!("{{{}}}", formatted.join(", "))
+        }
+
+        Value::Set { elements } => {
+            let formatted: Vec<String> = elements.iter().map(format_value).collect();
+
+            format!("{{{}}}", formatted.join(", "))
+        }
+
+        Value::Enum {
+            enum_name,
+            variant,
+            payload,
+        } => {
+            if payload.is_empty() {
+                format!("{}.{}", enum_name, variant)
+            } else {
+                let formatted: Vec<String> = payload.iter().map(format_value).collect();
+
+                format!("{}.{}({})", enum_name, variant, formatted.join(", "))
+            }
         }
 
         Value::Null => "null".to_string(),

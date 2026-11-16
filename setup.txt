@@ -420,3 +420,124 @@ We will implement this incrementally to avoid breaking the existing interpolatio
 6. Runtime execution, recursion and nested calls.
 7. Function tests and full regression suite.
 We will preserve the existing AVM architecture and increment the bytecode version if the instruction format changes.
+
+2. Proposed implementation roadmap
+I recommend implementing the following in dependency order.
+3.1 — Complete array support
+Foundation exists
+
+Make arrays usable as first-class mutable or immutable collections, with a deliberate language-level design.
+- Explicit array type annotations.
+- Index assignment, e.g. numbers[0] = 50.
+- Array bounds and mutation safety.
+- Array concatenation and copying semantics.
+- Array operations such as push, pop, and contains.
+- Proper nested-array type checking.
+
+
+3.2 — Tuples
+
+Fixed-size, ordered collections whose elements can have different types.
+let person = ("Ada", 36, true);
+
+print person.0;
+print person.1;
+
+
+- Tuple AST representation.
+- Tuple types and type inference.
+- Tuple indexing.
+- Tuple destructuring.
+- Runtime representation and bytecode.
+
+
+3.3 — Records / structs
+
+Named fields with declared types. Essential for modelling real-world entities and structured domain data.
+struct Person {
+    name: String,
+    age: Int,
+    active: Bool
+}
+
+let person = Person {
+    name: "Ada",
+    age: 36,
+    active: true
+};
+
+print person.name;
+
+
+- Struct declarations.
+- Record construction.
+- Field access and assignment.
+- Type checking and field validation.
+- Nested records.
+- Record equality and copying semantics.
+
+
+3.4 — Maps / dictionaries
+
+Key-value collections for efficient lookup.
+let ages = {
+    "Ada": 36,
+    "Grace": 85
+};
+
+print ages["Ada"];
+
+
+- Map type representation.
+- Key and value type checking.
+- Insertion, retrieval and deletion.
+- Key equality and hashing.
+- Missing-key behaviour.
+
+
+3.5 — Sets
+
+Unique-value collections for mathematical and computational operations.
+let numbers = {1, 2, 3, 3};
+
+print numbers;
+
+
+- Unique elements.
+- Membership checks.
+- Insertion and removal.
+- Union, intersection and difference.
+- Equality and hashing.
+
+
+3.6 — Enumerations
+
+Named variants for representing a finite set of possible states.
+enum Status {
+    Pending,
+    Active,
+    Completed,
+    Failed
+}
+
+let status = Status.Active;
+
+
+- Enum declarations.
+- Enum values.
+- Variant validation.
+- Integration with match expressions.
+- Payload-bearing variants as a later extension.
+
+
+3.7 — Option and Result types
+
+Explicit representation of missing values and recoverable errors.
+let result = Some(42);
+let missing = None;
+
+
+- Option<T> and Result<T, E>.
+- Generic type parameters.
+- Safe unwrapping and matching.
+- Error propagation.

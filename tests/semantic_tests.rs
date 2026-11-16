@@ -1,5 +1,6 @@
 use astravon_dsl::ast::nodes::{
-    BinaryOperator, Expression, Program, Statement, TypeAnnotation, UnaryOperator,
+    BinaryOperator, Expression, Program, SourceLocation, SourceSpan, Spanned, Statement,
+    TypeAnnotation, UnaryOperator,
 };
 use astravon_dsl::semantics::analyzer::{Analyzer, SemanticError, Type};
 
@@ -7,65 +8,85 @@ use astravon_dsl::semantics::analyzer::{Analyzer, SemanticError, Type};
 // TEST HELPERS
 // ============================================
 
-fn integer(value: i64) -> Expression {
-    Expression::IntegerLiteral(value)
+fn test_span() -> SourceSpan {
+    SourceSpan::point(SourceLocation::new(1, 1))
 }
 
-fn float(value: f64) -> Expression {
-    Expression::FloatLiteral(value)
+fn spanned<T>(node: T) -> Spanned<T> {
+    Spanned::new(node, test_span())
 }
 
-fn boolean(value: bool) -> Expression {
-    Expression::BooleanLiteral(value)
+fn integer(value: i64) -> Spanned<Expression> {
+    spanned(Expression::IntegerLiteral(value))
 }
 
-fn string(value: &str) -> Expression {
-    Expression::StringLiteral(value.to_string())
+fn float(value: f64) -> Spanned<Expression> {
+    spanned(Expression::FloatLiteral(value))
 }
 
-fn identifier(name: &str) -> Expression {
-    Expression::Identifier(name.to_string())
+fn boolean(value: bool) -> Spanned<Expression> {
+    spanned(Expression::BooleanLiteral(value))
 }
 
-fn binary(left: Expression, operator: BinaryOperator, right: Expression) -> Expression {
-    Expression::Binary {
+fn string(value: &str) -> Spanned<Expression> {
+    spanned(Expression::StringLiteral(value.to_string()))
+}
+
+fn identifier(name: &str) -> Spanned<Expression> {
+    spanned(Expression::Identifier(name.to_string()))
+}
+
+fn binary(
+    left: Spanned<Expression>,
+    operator: BinaryOperator,
+    right: Spanned<Expression>,
+) -> Spanned<Expression> {
+    spanned(Expression::Binary {
         left: Box::new(left),
         operator,
         right: Box::new(right),
-    }
+    })
 }
 
-fn unary(operator: UnaryOperator, operand: Expression) -> Expression {
-    Expression::Unary {
+fn unary(operator: UnaryOperator, operand: Spanned<Expression>) -> Spanned<Expression> {
+    spanned(Expression::Unary {
         operator,
         operand: Box::new(operand),
-    }
+    })
 }
 
-fn declaration(name: &str, initializer: Expression) -> Statement {
-    Statement::Let {
+fn print(expression: Spanned<Expression>) -> Spanned<Statement> {
+    spanned(Statement::Print(expression))
+}
+
+fn declaration(name: &str, initializer: Spanned<Expression>) -> Spanned<Statement> {
+    spanned(Statement::Let {
         name: name.to_string(),
         type_annotation: None,
         initializer,
-    }
+    })
 }
 
-fn typed_declaration(name: &str, annotation: TypeAnnotation, initializer: Expression) -> Statement {
-    Statement::Let {
+fn typed_declaration(
+    name: &str,
+    annotation: TypeAnnotation,
+    initializer: Spanned<Expression>,
+) -> Spanned<Statement> {
+    spanned(Statement::Let {
         name: name.to_string(),
-        type_annotation: Some(annotation),
+        type_annotation: Some(spanned(annotation)),
         initializer,
-    }
+    })
 }
 
-fn assignment(name: &str, value: Expression) -> Statement {
-    Statement::Assignment {
+fn assignment(name: &str, value: Spanned<Expression>) -> Spanned<Statement> {
+    spanned(Statement::Assignment {
         name: name.to_string(),
         value,
-    }
+    })
 }
 
-fn program(statements: Vec<Statement>) -> Program {
+fn program(statements: Vec<Spanned<Statement>>) -> Program {
     Program { statements }
 }
 
@@ -174,20 +195,20 @@ fn test_duplicate_variable_declaration() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::DuplicateVariable(name))
+        Err(SemanticError::DuplicateVariable { name, .. })
             if name == "age"
     ));
 }
 
 #[test]
 fn test_undeclared_variable_access() {
-    let source = program(vec![Statement::Print(identifier("missing"))]);
+    let source = program(vec![print(identifier("missing"))]);
 
     let mut analyzer = Analyzer::new();
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UndeclaredVariable(name))
+        Err(SemanticError::UndeclaredVariable { name, .. })
             if name == "missing"
     ));
 }
@@ -200,7 +221,7 @@ fn test_assignment_to_undeclared_variable() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UndeclaredVariable(name))
+        Err(SemanticError::UndeclaredVariable { name, .. })
             if name == "score"
     ));
 }
@@ -238,7 +259,7 @@ fn test_invalid_variable_assignment() {
 
 #[test]
 fn test_valid_integer_addition() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::Add,
         integer(20),
@@ -251,7 +272,7 @@ fn test_valid_integer_addition() {
 
 #[test]
 fn test_valid_mixed_numeric_arithmetic() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::Add,
         float(2.5),
@@ -264,7 +285,7 @@ fn test_valid_mixed_numeric_arithmetic() {
 
 #[test]
 fn test_reject_boolean_arithmetic() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         boolean(true),
         BinaryOperator::Add,
         integer(10),
@@ -274,13 +295,13 @@ fn test_reject_boolean_arithmetic() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UnsupportedExpression(_))
+        Err(SemanticError::UnsupportedExpression { .. })
     ));
 }
 
 #[test]
 fn test_reject_string_arithmetic() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         string("Astravon"),
         BinaryOperator::Multiply,
         integer(2),
@@ -290,7 +311,7 @@ fn test_reject_string_arithmetic() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UnsupportedExpression(_))
+        Err(SemanticError::UnsupportedExpression { .. })
     ));
 }
 
@@ -300,7 +321,7 @@ fn test_reject_string_arithmetic() {
 
 #[test]
 fn test_valid_numeric_comparison() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::LessThan,
         integer(20),
@@ -313,7 +334,7 @@ fn test_valid_numeric_comparison() {
 
 #[test]
 fn test_valid_numeric_equality() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::Equal,
         float(10.0),
@@ -326,7 +347,7 @@ fn test_valid_numeric_equality() {
 
 #[test]
 fn test_reject_string_ordering_comparison() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         string("Astravon"),
         BinaryOperator::LessThan,
         string("Virtual Machine"),
@@ -336,13 +357,13 @@ fn test_reject_string_ordering_comparison() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UnsupportedExpression(_))
+        Err(SemanticError::UnsupportedExpression { .. })
     ));
 }
 
 #[test]
 fn test_reject_incompatible_equality() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::Equal,
         boolean(true),
@@ -362,7 +383,7 @@ fn test_reject_incompatible_equality() {
 
 #[test]
 fn test_valid_logical_and() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         boolean(true),
         BinaryOperator::And,
         boolean(false),
@@ -375,7 +396,7 @@ fn test_valid_logical_and() {
 
 #[test]
 fn test_valid_logical_or() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         boolean(true),
         BinaryOperator::Or,
         boolean(false),
@@ -388,7 +409,7 @@ fn test_valid_logical_or() {
 
 #[test]
 fn test_reject_integer_logical_operation() {
-    let source = program(vec![Statement::Print(binary(
+    let source = program(vec![print(binary(
         integer(10),
         BinaryOperator::And,
         boolean(true),
@@ -408,10 +429,7 @@ fn test_reject_integer_logical_operation() {
 
 #[test]
 fn test_valid_integer_negation() {
-    let source = program(vec![Statement::Print(unary(
-        UnaryOperator::Negate,
-        integer(10),
-    ))]);
+    let source = program(vec![print(unary(UnaryOperator::Negate, integer(10)))]);
 
     let mut analyzer = Analyzer::new();
 
@@ -420,10 +438,7 @@ fn test_valid_integer_negation() {
 
 #[test]
 fn test_valid_boolean_not() {
-    let source = program(vec![Statement::Print(unary(
-        UnaryOperator::Not,
-        boolean(true),
-    ))]);
+    let source = program(vec![print(unary(UnaryOperator::Not, boolean(true)))]);
 
     let mut analyzer = Analyzer::new();
 
@@ -432,7 +447,7 @@ fn test_valid_boolean_not() {
 
 #[test]
 fn test_reject_string_negation() {
-    let source = program(vec![Statement::Print(unary(
+    let source = program(vec![print(unary(
         UnaryOperator::Negate,
         string("Astravon"),
     ))]);
@@ -441,16 +456,13 @@ fn test_reject_string_negation() {
 
     assert!(matches!(
         analyzer.analyze_program(&source),
-        Err(SemanticError::UnsupportedExpression(_))
+        Err(SemanticError::UnsupportedExpression { .. })
     ));
 }
 
 #[test]
 fn test_reject_integer_logical_not() {
-    let source = program(vec![Statement::Print(unary(
-        UnaryOperator::Not,
-        integer(10),
-    ))]);
+    let source = program(vec![print(unary(UnaryOperator::Not, integer(10)))]);
 
     let mut analyzer = Analyzer::new();
 
@@ -472,7 +484,7 @@ fn test_valid_nested_expression() {
         integer(2),
     );
 
-    let source = program(vec![Statement::Print(expression)]);
+    let source = program(vec![print(expression)]);
 
     let mut analyzer = Analyzer::new();
 
@@ -508,8 +520,8 @@ fn test_valid_multi_statement_program() {
             "age",
             binary(identifier("age"), BinaryOperator::Add, integer(1)),
         ),
-        Statement::Print(identifier("age")),
-        Statement::Print(identifier("active")),
+        print(identifier("age")),
+        print(identifier("active")),
     ]);
 
     let mut analyzer = Analyzer::new();

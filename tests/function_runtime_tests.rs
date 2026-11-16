@@ -9,13 +9,13 @@ fn run_program(source: &str) -> Result<String, String> {
     let bytecode = compile_source(source)?;
 
     // Decode bytecode into AVM instructions.
-    let instructions = bytecode::decoder::decode(&bytecode)?;
+    let instructions = bytecode::decoder::decode(&bytecode).map_err(|error| error.to_string())?;
 
     // Initialize the virtual machine.
     let mut vm = AVM::new(instructions);
 
     // Execute and capture output.
-    runtime::executor::execute_with_output(&mut vm)
+    runtime::executor::execute_with_output(&mut vm).map_err(|error| error.to_string())
 }
 
 // -------------------------------------------------------------

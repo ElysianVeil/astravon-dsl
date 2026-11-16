@@ -1,0 +1,120 @@
+# ==================================================
+# ASTRAVON DSL
+# Generic Enum Exhaustiveness Test
+# Option<T> and Result<T, E>
+# ==================================================
+
+enum Option<T> {
+    Some(T),
+    None
+}
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+# --------------------------------------------------
+# TEST 1: Option<Int> - Some
+# --------------------------------------------------
+
+let first: Option<Int> = Option.Some(42);
+
+match first {
+    Some(number) => print number,
+    None => print 0
+}
+
+# --------------------------------------------------
+# TEST 2: Option<Int> - None
+# --------------------------------------------------
+
+let second: Option<Int> = Option.None;
+
+match second {
+    Some(number) => print number,
+    None => print 0
+}
+
+# --------------------------------------------------
+# TEST 3: Result<Int, String> - Ok
+# --------------------------------------------------
+
+let third: Result<Int, String> = Result.Ok(100);
+
+match third {
+    Ok(number) => print number,
+    Err(message) => print message
+}
+
+# --------------------------------------------------
+# TEST 4: Result<Int, String> - Err
+# --------------------------------------------------
+
+let fourth: Result<Int, String> = Result.Err("Operation failed");
+
+match fourth {
+    Ok(number) => print number,
+    Err(message) => print message
+}
+
+# --------------------------------------------------
+# TEST 5: Nested Result<Option<Int>, String>
+# --------------------------------------------------
+
+let fifth: Result<Option<Int>, String> =
+    Result.Ok(Option.Some(500));
+
+match fifth {
+    Ok(Option.Some(number)) => print number,
+    Ok(Option.None) => print 0,
+    Err(message) => print message
+}
+
+# --------------------------------------------------
+# TEST 6: Nested Option.None
+# --------------------------------------------------
+
+let sixth: Result<Option<Int>, String> =
+    Result.Ok(Option.None);
+
+match sixth {
+    Ok(Option.Some(number)) => print number,
+    Ok(Option.None) => print 0,
+    Err(message) => print message
+}
+
+# --------------------------------------------------
+# TEST 7: Nested Result.Err
+# --------------------------------------------------
+
+let seventh: Result<Option<Int>, String> =
+    Result.Err("Nested operation failed");
+
+match seventh {
+    Ok(Option.Some(number)) => print number,
+    Ok(Option.None) => print 0,
+    Err(message) => print message
+}
+
+# --------------------------------------------------
+# TEST 8: Wildcard fallback
+# --------------------------------------------------
+
+let eighth: Option<Int> = Option.Some(900);
+
+match eighth {
+    Some(number) => print number,
+    _ => print -1
+}
+
+# --------------------------------------------------
+# TEST 9: Binding fallback
+# --------------------------------------------------
+
+let ninth: Option<Int> = Option.None;
+
+match ninth {
+    None => print 0,
+    remaining => print remaining
+}

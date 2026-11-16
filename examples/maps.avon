@@ -1,0 +1,153 @@
+
+# ==========================================
+# ASTRAVON MAPS / DICTIONARIES TEST
+# ==========================================
+
+print "=== 1. Map Creation ===";
+
+let ages = {
+    "Ada": 36,
+    "Grace": 85,
+    "Alan": 41
+};
+
+print ages;
+
+# ==========================================
+# 2. Map Retrieval
+# ==========================================
+
+print "=== 2. Map Retrieval ===";
+
+print ages["Ada"];
+print ages["Grace"];
+print ages["Alan"];
+
+# ==========================================
+# 3. Map Insertion
+# ==========================================
+
+print "=== 3. Map Insertion ===";
+
+ages["Lin"] = 30;
+
+print ages["Lin"];
+print ages;
+
+# ==========================================
+# 4. Updating Existing Values
+# ==========================================
+
+print "=== 4. Map Updating ===";
+
+ages["Ada"] = 37;
+
+print ages["Ada"];
+print ages;
+
+# ==========================================
+# 5. Map Deletion
+# ==========================================
+
+print "=== 5. Map Deletion ===";
+
+delete(ages, "Grace");
+
+print ages;
+
+# ==========================================
+# 6. Deleting a Missing Key
+# ==========================================
+
+print "=== 6. Missing-Key Deletion ===";
+
+let removed = delete(ages, "Unknown");
+
+print removed;
+print ages;
+
+# ==========================================
+# 7. Integer Keys
+# ==========================================
+
+print "=== 7. Integer Keys ===";
+
+let student_marks = {
+    101: 85,
+    102: 92,
+    103: 78
+};
+
+print student_marks[101];
+
+student_marks[104] = 95;
+
+print student_marks;
+
+# ==========================================
+# 8. Boolean Keys
+# ==========================================
+
+print "=== 8. Boolean Keys ===";
+
+let boolean_map = {
+    true: 1,
+    false: 0
+};
+
+print boolean_map[true];
+print boolean_map[false];
+
+# ==========================================
+# 9. Character Keys
+# ==========================================
+
+print "=== 9. Character Keys ===";
+
+let character_map = {
+    'A': "Excellent",
+    'B': "Good",
+    'C': "Average"
+};
+
+print character_map['A'];
+
+# ==========================================
+# 10. Empty Maps
+# ==========================================
+
+print "=== 10. Empty Maps ===";
+
+let empty_map: Map<String, Int> = {};
+
+print empty_map;
+
+# ==========================================
+# 11. Nested Maps
+# ==========================================
+
+print "=== 11. Nested Maps ===";
+
+let university = {
+    "Alice": {
+        "Mathematics": 90,
+        "Programming": 95
+    },
+    "Bob": {
+        "Mathematics": 82,
+        "Programming": 88
+    }
+};
+
+print university["Alice"]["Mathematics"];
+print university["Bob"]["Programming"];
+
+# ==========================================
+# 12. Final State
+# ==========================================
+
+print "=== 12. Final State ===";
+
+print ages;
+print student_marks;
+print "=== MAP TEST COMPLETED ===";

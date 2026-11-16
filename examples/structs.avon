@@ -1,0 +1,117 @@
+# ==========================================
+# ASTRAVON DSL - STRUCTS / RECORDS TEST
+# ==========================================
+
+# 1. Basic struct declaration
+struct Person {
+    name: String,
+    age: Int,
+    active: Bool
+}
+
+# 2. Struct construction
+let person = Person {
+    name: "Ada",
+    age: 36,
+    active: true
+}
+
+# 3. Field access
+print "=== FIELD ACCESS ==="
+print person.name
+print person.age
+print person.active
+
+# 4. Field assignment
+print "=== FIELD MUTATION ==="
+person.age = 37
+person.name = "Ada Lovelace"
+person.active = false
+
+print person.name
+print person.age
+print person.active
+
+# 5. Multiple instances
+print "=== MULTIPLE INSTANCES ==="
+let person2 = Person {
+    name: "Grace",
+    age: 85,
+    active: true
+}
+
+print person2.name
+print person2.age
+
+# 6. Struct equality
+print "=== STRUCT EQUALITY ==="
+let person3 = Person {
+    name: "Ada Lovelace",
+    age: 37,
+    active: false
+}
+
+print person == person3
+print person == person2
+
+# 7. Nested structs
+print "=== NESTED STRUCTS ==="
+
+struct Address {
+    city: String,
+    country: String
+}
+
+struct Employee {
+    name: String,
+    address: Address,
+    salary: Float
+}
+
+let employee = Employee {
+    name: "John",
+    address: Address {
+        city: "Nairobi",
+        country: "Kenya"
+    },
+    salary: 75000.50
+}
+
+print employee.name
+print employee.address.city
+print employee.address.country
+print employee.salary
+
+# 8. Nested field mutation
+print "=== NESTED FIELD MUTATION ==="
+
+employee.address.city = "Mombasa"
+employee.address.country = "Kenya"
+
+print employee.address.city
+print employee.address.country
+
+# 9. Copy semantics
+print "=== COPY SEMANTICS ==="
+
+let copied_person = person
+
+print copied_person.name
+print copied_person.age
+
+copied_person.age = 40
+
+print copied_person.age
+print person.age
+
+# 10. Nested record copying
+print "=== NESTED COPY SEMANTICS ==="
+
+let copied_employee = employee
+
+copied_employee.address.city = "Kisumu"
+
+print copied_employee.address.city
+print employee.address.city
+
+print "=== ALL STRUCT TESTS COMPLETED ==="

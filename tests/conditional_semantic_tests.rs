@@ -3,11 +3,9 @@ use astravon_dsl::parser::grammar::parse_program;
 use astravon_dsl::semantics::analyzer::{Analyzer, SemanticError};
 
 fn analyze(source: &str) -> Result<(), SemanticError> {
-    let tokens = Lexer::tokenize(source)
-        .map_err(|_| SemanticError::UnsupportedExpression("Lexical analysis failed".into()))?;
+    let tokens = Lexer::tokenize(source).expect("Tokenization failed");
 
-    let program = parse_program(tokens)
-        .map_err(|_| SemanticError::UnsupportedExpression("Parsing failed".into()))?;
+    let program = parse_program(tokens).expect("Parsing failed");
 
     Analyzer::new().analyze_program(&program)
 }
@@ -125,8 +123,10 @@ fn test_branch_variables_do_not_leak() {
 
     assert!(matches!(
         analyze(source),
-        Err(SemanticError::UndeclaredVariable(name))
-            if name == "message"
+        Err(SemanticError::UndeclaredVariable {
+            name,
+            ..
+        }) if name == "message"
     ));
 }
 
@@ -147,8 +147,10 @@ fn test_else_branch_variables_do_not_leak() {
 
     assert!(matches!(
         analyze(source),
-        Err(SemanticError::UndeclaredVariable(name))
-            if name == "message"
+        Err(SemanticError::UndeclaredVariable {
+            name,
+            ..
+        }) if name == "message"
     ));
 }
 

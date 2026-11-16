@@ -1,4 +1,4 @@
-use astravon_dsl::runtime::{AVM, OpCode, executor};
+use astravon_dsl::runtime::{AVM, OpCode, RuntimeErrorKind, executor};
 
 #[test]
 fn test_variable_declaration_and_print() {
@@ -100,7 +100,7 @@ fn execution_stops_when_instruction_limit_is_exceeded() {
 
     assert!(matches!(
         result,
-        Err(message) if message.contains("Maximum instruction limit")
+        Err(error) if error.kind == RuntimeErrorKind::InstructionLimitExceeded
     ));
 }
 

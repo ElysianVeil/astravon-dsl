@@ -5,7 +5,7 @@ use astravon_dsl::runtime::{AVM, OpCode, executor};
 // Helper: Execute AVM instructions
 // ============================================
 
-fn run_program(opcodes: Vec<OpCode>) -> Result<String, String> {
+fn run_program(opcodes: Vec<OpCode>) -> Result<String, astravon_dsl::runtime::RuntimeError> {
     let mut vm = AVM::new(opcodes);
     executor::execute_with_output(&mut vm)
 }
@@ -26,8 +26,8 @@ fn test_rejects_invalid_magic_header() {
 
 #[test]
 fn test_rejects_unsupported_bytecode_version() {
-    assert!(decoder::decode(b"AVM\x03").is_err());
-    assert!(decoder::decode(b"AVM\x05").is_err());
+    assert!(decoder::decode(b"AVM\x11").is_err());
+    assert!(decoder::decode(b"AVM\x13").is_err());
 }
 
 // ============================================

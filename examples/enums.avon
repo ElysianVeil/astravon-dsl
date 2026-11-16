@@ -1,0 +1,423 @@
+# ============================================================
+# ASTRAVON DSL — COMPREHENSIVE ENUM TEST
+# ============================================================
+
+# ------------------------------------------------------------
+# 1. ENUM DECLARATIONS
+# ------------------------------------------------------------
+
+enum Direction {
+    North,
+    South,
+    East,
+    West
+}
+
+enum TrafficLight {
+    Red,
+    Yellow,
+    Green
+}
+
+enum Status {
+    Pending,
+    Processing,
+    Completed,
+    Failed
+}
+
+enum Season {
+    Spring,
+    Summer,
+    Autumn,
+    Winter
+}
+
+print "========== ENUM DECLARATIONS ==========";
+print "Enums declared successfully";
+
+
+# ------------------------------------------------------------
+# 2. ENUM VALUE CREATION
+# ------------------------------------------------------------
+
+print "========== ENUM CREATION ==========";
+
+let north = Direction.North;
+let south = Direction.South;
+let east = Direction.East;
+let west = Direction.West;
+
+print north;
+print south;
+print east;
+print west;
+
+let red = TrafficLight.Red;
+let yellow = TrafficLight.Yellow;
+let green = TrafficLight.Green;
+
+print red;
+print yellow;
+print green;
+
+
+# ------------------------------------------------------------
+# 3. ENUM VARIABLE ASSIGNMENT
+# ------------------------------------------------------------
+
+print "========== ENUM VARIABLES ==========";
+
+let current_direction = Direction.North;
+
+print current_direction;
+
+current_direction = Direction.South;
+
+print current_direction;
+
+
+# ------------------------------------------------------------
+# 4. ENUM EQUALITY
+# ------------------------------------------------------------
+
+print "========== ENUM EQUALITY ==========";
+
+let direction_a = Direction.North;
+let direction_b = Direction.North;
+let direction_c = Direction.South;
+
+print direction_a == direction_b;
+print direction_a == direction_c;
+
+print direction_a != direction_c;
+print direction_a != direction_b;
+
+
+# ------------------------------------------------------------
+# 5. DIFFERENT ENUM TYPES
+# ------------------------------------------------------------
+
+print "========== ENUM TYPE DISTINCTION ==========";
+
+let direction_north = Direction.North;
+let season_spring = Season.Spring;
+
+print direction_north;
+print season_spring;
+
+# Different enum types must not be compared.
+# The following expressions should fail semantic analysis:
+#
+# print direction_north == season_spring;
+# print direction_north != season_spring;
+
+
+# ------------------------------------------------------------
+# 6. ENUMS IN CONDITIONAL STATEMENTS
+# ------------------------------------------------------------
+
+print "========== ENUM CONDITIONALS ==========";
+
+let light = TrafficLight.Red;
+
+if light == TrafficLight.Red {
+    print "STOP";
+} else {
+    print "DO NOT STOP";
+}
+
+light = TrafficLight.Green;
+
+if light == TrafficLight.Green {
+    print "GO";
+} else {
+    print "WAIT";
+}
+
+
+# ------------------------------------------------------------
+# 7. ENUMS IN MATCH EXPRESSIONS
+# ------------------------------------------------------------
+
+print "========== ENUM MATCH EXPRESSIONS ==========";
+
+let direction = Direction.North;
+
+let direction_message = match direction {
+    Direction.North => "Moving North",
+    Direction.South => "Moving South",
+    Direction.East => "Moving East",
+    Direction.West => "Moving West"
+};
+
+print direction_message;
+
+
+# ------------------------------------------------------------
+# 8. MATCH DIFFERENT ENUM VARIANTS
+# ------------------------------------------------------------
+
+print "========== ENUM MATCH VARIANTS ==========";
+
+let traffic_message = match light {
+    TrafficLight.Red => "Red light",
+    TrafficLight.Yellow => "Yellow light",
+    TrafficLight.Green => "Green light"
+};
+
+print traffic_message;
+
+
+# ------------------------------------------------------------
+# 9. ENUM MATCH WITH OR PATTERNS
+# ------------------------------------------------------------
+
+print "========== ENUM OR PATTERNS ==========";
+
+let season = Season.Spring;
+
+let season_type = match season {
+    Season.Spring | Season.Summer => "Warm seasons",
+    Season.Autumn | Season.Winter => "Cold seasons"
+};
+
+print season_type;
+
+
+# ------------------------------------------------------------
+# 10. ENUMS IN FUNCTIONS
+# ------------------------------------------------------------
+
+print "========== ENUM FUNCTIONS ==========";
+
+fn get_direction(direction: Direction) -> Direction {
+    return direction;
+}
+
+fn is_north(direction: Direction) -> Bool {
+    return direction == Direction.North;
+}
+
+let returned_direction = get_direction(Direction.East);
+
+print returned_direction;
+print is_north(Direction.North);
+print is_north(Direction.South);
+
+
+# ------------------------------------------------------------
+# 11. ENUMS AS FUNCTION RETURN VALUES
+# ------------------------------------------------------------
+
+fn get_default_status() -> Status {
+    return Status.Pending;
+}
+
+let default_status = get_default_status();
+
+print default_status;
+
+
+# ------------------------------------------------------------
+# 12. ENUMS IN ARRAYS
+# ------------------------------------------------------------
+
+print "========== ENUM ARRAYS ==========";
+
+let directions = [
+    Direction.North,
+    Direction.South,
+    Direction.East,
+    Direction.West
+];
+
+print directions[0];
+print directions[1];
+print directions[2];
+print directions[3];
+
+print directions;
+
+
+# ------------------------------------------------------------
+# 13. ENUM ARRAY ITERATION
+# ------------------------------------------------------------
+
+print "========== ENUM ARRAY ITERATION ==========";
+
+for item in directions {
+    print item;
+}
+
+
+# ------------------------------------------------------------
+# 14. ENUMS IN STRUCTS
+# ------------------------------------------------------------
+
+print "========== ENUM STRUCTS ==========";
+
+struct Vehicle {
+    direction: Direction,
+    status: Status
+}
+
+let vehicle = Vehicle {
+    direction: Direction.East,
+    status: Status.Processing
+};
+
+print vehicle.direction;
+print vehicle.status;
+
+
+# ------------------------------------------------------------
+# 15. ENUM FIELD ASSIGNMENT
+# ------------------------------------------------------------
+
+print "========== ENUM FIELD ASSIGNMENT ==========";
+
+vehicle.direction = Direction.West;
+vehicle.status = Status.Completed;
+
+print vehicle.direction;
+print vehicle.status;
+
+
+# ------------------------------------------------------------
+# 16. ENUMS IN NESTED EXPRESSIONS
+# ------------------------------------------------------------
+
+print "========== NESTED ENUM EXPRESSIONS ==========";
+
+let movement = Direction.North == Direction.North;
+
+let result = movement && (TrafficLight.Green != TrafficLight.Red);
+
+print movement;
+print result;
+
+
+# ------------------------------------------------------------
+# 17. ENUMS IN WHILE LOOPS
+# ------------------------------------------------------------
+
+print "========== ENUM WHILE LOOP ==========";
+
+let counter = 0;
+let loop_direction = Direction.North;
+
+while counter < 3 {
+    print loop_direction;
+    counter = counter + 1;
+}
+
+
+# ------------------------------------------------------------
+# 18. ENUMS IN MATCH WITH WILDCARD
+# ------------------------------------------------------------
+
+print "========== ENUM WILDCARD MATCH ==========";
+
+let current_season = Season.Winter;
+
+let season_description = match current_season {
+    Season.Spring => "Spring",
+    Season.Summer => "Summer",
+    _ => "Autumn or Winter"
+};
+
+print season_description;
+
+
+# ------------------------------------------------------------
+# 19. ENUMS WITH MATCH GUARDS
+# ------------------------------------------------------------
+
+print "========== ENUM MATCH GUARDS ==========";
+
+let selected_direction = Direction.East;
+
+let guarded_result = match selected_direction {
+    Direction.North if true => "North accepted",
+    Direction.South if false => "South rejected",
+    Direction.East => "East accepted",
+    Direction.West => "West accepted",
+    _ => "Other direction"
+};
+
+print guarded_result;
+
+
+# ------------------------------------------------------------
+# 20. ENUMS AS FUNCTION ARGUMENTS IN EXPRESSIONS
+# ------------------------------------------------------------
+
+print "========== ENUM FUNCTION COMBINATIONS ==========";
+
+fn check_direction(direction: Direction) -> String {
+    if direction == Direction.West {
+        return "Western direction";
+    }
+
+    return "Other direction";
+}
+
+print check_direction(Direction.West);
+print check_direction(Direction.North);
+
+
+# ------------------------------------------------------------
+# 21. ENUMS IN NESTED ARRAYS
+# ------------------------------------------------------------
+
+print "========== NESTED ENUM ARRAYS ==========";
+
+let direction_groups = [
+    [Direction.North, Direction.South],
+    [Direction.East, Direction.West]
+];
+
+print direction_groups[0][0];
+print direction_groups[0][1];
+print direction_groups[1][0];
+print direction_groups[1][1];
+
+
+# ------------------------------------------------------------
+# 22. ENUMS IN INTERPOLATED STRINGS
+# ------------------------------------------------------------
+
+print "========== ENUM STRING INTERPOLATION ==========";
+
+let active_status = Status.Processing;
+
+print "Current status: {active_status}";
+print "Current direction: {direction}";
+
+
+# ------------------------------------------------------------
+# 23. ENUM VARIANT EXHAUSTIVENESS
+# ------------------------------------------------------------
+
+# This should compile if all variants are covered.
+
+let status = Status.Failed;
+
+let status_message = match status {
+    Status.Pending => "Waiting",
+    Status.Processing => "In progress",
+    Status.Completed => "Finished",
+    Status.Failed => "Something went wrong"
+};
+
+print status_message;
+
+
+# ------------------------------------------------------------
+# 24. COMPLETION
+# ------------------------------------------------------------
+
+print "========================================";
+print "ASTRAVON ENUM TEST COMPLETED";
+print "========================================";

@@ -1,4 +1,10 @@
 // src/lexer/tokenizer.rs
+use super::errors::LexerError;
+use crate::source::{SourceLocation, SourceSpan};
+
+fn point_span(line: usize, column: usize) -> SourceSpan {
+    SourceSpan::point(SourceLocation::new(line, column))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
@@ -12,6 +18,8 @@ pub enum TokenKind {
     For,
     In,
     Return,
+    Struct,
+    Enum,
 
     // Identifiers
     Identifier(String),
@@ -31,6 +39,7 @@ pub enum TokenKind {
 
     // Punctuation: ; : ( ) { } ,
     Symbol(char),
+    Dot,
 
     LeftBracket,
     RightBracket,
@@ -57,8 +66,13 @@ pub enum StringPart {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,
+
+    // Retained for compatibility with the existing parser.
     pub line: usize,
     pub column: usize,
+
+    // Complete token source range.
+    pub span: SourceSpan,
 }
 
 pub struct Lexer<'a> {
@@ -66,6 +80,7 @@ pub struct Lexer<'a> {
     current: Option<char>,
     line: usize,
     column: usize,
+    previous_token_was_dot: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -78,6 +93,7 @@ impl<'a> Lexer<'a> {
             current: first,
             line: 1,
             column: 1,
+            previous_token_was_dot: false,
         }
     }
 
@@ -95,7 +111,15 @@ impl<'a> Lexer<'a> {
     }
 
     fn make_token(&self, kind: TokenKind, line: usize, column: usize) -> Token {
-        Token { kind, line, column }
+        let start = SourceLocation::new(line, column);
+        let end = SourceLocation::new(self.line, self.column);
+
+        Token {
+            kind,
+            line,
+            column,
+            span: SourceSpan::new(start, end),
+        }
     }
 
     fn skip_horizontal_whitespace(&mut self) {
@@ -136,6 +160,8 @@ impl<'a> Lexer<'a> {
             "for" => TokenKind::For,
             "in" => TokenKind::In,
             "return" => TokenKind::Return,
+            "struct" => TokenKind::Struct,
+            "enum" => TokenKind::Enum,
 
             "true" => TokenKind::True,
             "false" => TokenKind::False,
@@ -150,16 +176,13 @@ impl<'a> Lexer<'a> {
         self.make_token(kind, line, column)
     }
 
-    fn number(&mut self, line: usize, column: usize) -> Result<Token, String> {
+    fn number(&mut self, line: usize, column: usize) -> Result<Token, LexerError> {
         let mut number = String::new();
         let mut has_decimal = false;
 
+        // Consume the integer portion.
         while let Some(ch) = self.current {
             if ch.is_ascii_digit() {
-                number.push(ch);
-                self.advance();
-            } else if ch == '.' && !has_decimal && self.chars.clone().next() != Some('.') {
-                has_decimal = true;
                 number.push(ch);
                 self.advance();
             } else {
@@ -167,35 +190,59 @@ impl<'a> Lexer<'a> {
             }
         }
 
+        // Consume a decimal point only if it is followed by a digit
+        // and is not the beginning of a range operator.
+        if !self.previous_token_was_dot
+            && self.current == Some('.')
+            && self
+                .chars
+                .clone()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_digit())
+        {
+            has_decimal = true;
+            number.push('.');
+            self.advance();
+
+            while let Some(ch) = self.current {
+                if ch.is_ascii_digit() {
+                    number.push(ch);
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+
         if has_decimal {
-            let value = number.parse::<f64>().map_err(|_| {
-                format!(
-                    "Invalid floating-point literal '{}' at line {}, column {}",
-                    number, line, column
-                )
-            })?;
+            let value = number
+                .parse::<f64>()
+                .map_err(|_| LexerError::InvalidFloatLiteral {
+                    literal: number.clone(),
+                    span: point_span(line, column),
+                })?;
 
             if !value.is_finite() {
-                return Err(format!(
-                    "Floating-point literal out of range at line {}, column {}",
-                    line, column
-                ));
+                return Err(LexerError::FloatOutOfRange {
+                    literal: number,
+                    span: point_span(line, column),
+                });
             }
 
             Ok(self.make_token(TokenKind::Float(value), line, column))
         } else {
-            let value = number.parse::<i64>().map_err(|_| {
-                format!(
-                    "Integer literal out of range '{}' at line {}, column {}",
-                    number, line, column
-                )
-            })?;
+            let value = number
+                .parse::<i64>()
+                .map_err(|_| LexerError::InvalidIntegerLiteral {
+                    literal: number.clone(),
+                    span: point_span(line, column),
+                })?;
 
             Ok(self.make_token(TokenKind::Integer(value), line, column))
         }
     }
 
-    fn read_interpolation(&mut self) -> Result<String, String> {
+    fn read_interpolation(&mut self) -> Result<String, LexerError> {
         // Consume opening {
         self.advance();
 
@@ -266,10 +313,9 @@ impl<'a> Lexer<'a> {
                         self.advance();
 
                         if expression.trim().is_empty() {
-                            return Err(format!(
-                                "Empty interpolation at line {}, column {}",
-                                self.line, self.column
-                            ));
+                            return Err(LexerError::EmptyInterpolation {
+                                span: point_span(self.line, self.column),
+                            });
                         }
 
                         return Ok(expression);
@@ -288,13 +334,12 @@ impl<'a> Lexer<'a> {
             self.advance();
         }
 
-        Err(format!(
-            "Unterminated interpolation at line {}, column {}",
-            self.line, self.column
-        ))
+        Err(LexerError::UnterminatedInterpolation {
+            span: point_span(self.line, self.column),
+        })
     }
 
-    fn string(&mut self, line: usize, column: usize) -> Result<Token, String> {
+    fn string(&mut self, line: usize, column: usize) -> Result<Token, LexerError> {
         self.advance(); // Opening double quote
 
         let mut text = String::new();
@@ -322,17 +367,16 @@ impl<'a> Lexer<'a> {
                         Some('}') => '}',
 
                         Some(other) => {
-                            return Err(format!(
-                                "Invalid string escape '\\{}' at line {}, column {}",
-                                other, self.line, self.column
-                            ));
+                            return Err(LexerError::InvalidStringEscape {
+                                escape: other,
+                                span: point_span(self.line, self.column),
+                            });
                         }
 
                         None => {
-                            return Err(format!(
-                                "Unterminated escape sequence at line {}, column {}",
-                                self.line, self.column
-                            ));
+                            return Err(LexerError::UnterminatedEscapeSequence {
+                                span: point_span(self.line, self.column),
+                            });
                         }
                     };
 
@@ -353,10 +397,9 @@ impl<'a> Lexer<'a> {
                 }
 
                 Some('\n') | None => {
-                    return Err(format!(
-                        "Unterminated string literal at line {}, column {}",
-                        line, column
-                    ));
+                    return Err(LexerError::UnterminatedString {
+                        span: point_span(line, column),
+                    });
                 }
 
                 Some(ch) => {
@@ -377,7 +420,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn character(&mut self, line: usize, column: usize) -> Result<Token, String> {
+    fn character(&mut self, line: usize, column: usize) -> Result<Token, LexerError> {
         self.advance(); // Opening single quote
 
         let value = match self.current {
@@ -393,17 +436,16 @@ impl<'a> Lexer<'a> {
                     Some('\\') => '\\',
 
                     Some(other) => {
-                        return Err(format!(
-                            "Invalid character escape '\\{}' at line {}, column {}",
-                            other, line, column
-                        ));
+                        return Err(LexerError::InvalidCharacterEscape {
+                            escape: other,
+                            span: point_span(line, column),
+                        });
                     }
 
                     None => {
-                        return Err(format!(
-                            "Unterminated character literal at line {}, column {}",
-                            line, column
-                        ));
+                        return Err(LexerError::InvalidCharacterLiteral {
+                            span: point_span(line, column),
+                        });
                     }
                 };
 
@@ -417,18 +459,16 @@ impl<'a> Lexer<'a> {
             }
 
             _ => {
-                return Err(format!(
-                    "Invalid character literal at line {}, column {}",
-                    line, column
-                ));
+                return Err(LexerError::InvalidCharacterLiteral {
+                    span: point_span(line, column),
+                });
             }
         };
 
         if self.current != Some('\'') {
-            return Err(format!(
-                "Character literal must contain exactly one Unicode scalar value at line {}, column {}",
-                line, column
-            ));
+            return Err(LexerError::InvalidCharacterLength {
+                span: point_span(line, column),
+            });
         }
 
         self.advance(); // Closing single quote
@@ -436,14 +476,11 @@ impl<'a> Lexer<'a> {
         Ok(self.make_token(TokenKind::CharacterLiteral(value), line, column))
     }
 
-    fn range_operator(&mut self, line: usize, column: usize) -> Result<Token, String> {
+    fn range_operator(&mut self, line: usize, column: usize) -> Result<Token, LexerError> {
         self.advance(); // First dot
 
         if self.current != Some('.') {
-            return Err(format!(
-                "Unexpected '.' at line {}, column {}",
-                line, column
-            ));
+            return Ok(self.make_token(TokenKind::Dot, line, column));
         }
 
         self.advance(); // Second dot
@@ -457,7 +494,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn operator(&mut self, line: usize, column: usize) -> Result<Token, String> {
+    fn operator(&mut self, line: usize, column: usize) -> Result<Token, LexerError> {
         let first = self.current.unwrap();
         self.advance();
 
@@ -486,16 +523,24 @@ impl<'a> Lexer<'a> {
             operator.push(first);
             self.advance();
         } else if supports_double {
-            return Err(format!(
-                "Invalid operator '{}' at line {}, column {}",
-                operator, line, column
-            ));
+            return Err(LexerError::InvalidOperator {
+                operator,
+                span: point_span(line, column),
+            });
         }
 
         Ok(self.make_token(TokenKind::Operator(operator), line, column))
     }
 
-    pub fn next_token(&mut self) -> Result<Token, String> {
+    pub fn next_token(&mut self) -> Result<Token, LexerError> {
+        let token = self.next_token_inner()?;
+
+        self.previous_token_was_dot = matches!(&token.kind, TokenKind::Dot);
+
+        Ok(token)
+    }
+
+    pub fn next_token_inner(&mut self) -> Result<Token, LexerError> {
         loop {
             self.skip_horizontal_whitespace();
 
@@ -559,14 +604,14 @@ impl<'a> Lexer<'a> {
 
             Some('.') => self.range_operator(start_line, start_column),
 
-            Some(ch) => Err(format!(
-                "Unexpected character '{}' at line {}, column {}",
-                ch, start_line, start_column
-            )),
+            Some(ch) => Err(LexerError::UnexpectedCharacter {
+                character: ch,
+                span: point_span(start_line, start_column),
+            }),
         }
     }
 
-    pub fn tokenize(src: &'a str) -> Result<Vec<Token>, String> {
+    pub fn tokenize(src: &'a str) -> Result<Vec<Token>, LexerError> {
         let mut lexer = Lexer::new(src);
         let mut tokens = Vec::new();
 

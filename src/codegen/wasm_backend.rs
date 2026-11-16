@@ -1,6 +1,6 @@
 // src/codegen/wasm_backend.rs
 
-use crate::ast::nodes::{Program, Statement};
+use crate::ast::nodes::{Program, SpannedStatement};
 
 pub struct WasmBackend {}
 
@@ -21,10 +21,10 @@ impl WasmBackend {
 
     fn compile_statement(
         &mut self,
-        statement: &Statement,
+        statement: &SpannedStatement,
         _wasm_bytes: &mut Vec<u8>,
     ) -> Result<(), String> {
-        match statement {
+        match &statement.node {
             Statement::Print(_) => Err("WASM print compilation is not implemented yet".to_string()),
 
             Statement::Let { .. } | Statement::Assignment { .. } => {
@@ -49,6 +49,24 @@ impl WasmBackend {
                 Err("WASM continue compilation is not implemented yet".to_string())
             }
 
+            Statement::IndexAssignment { .. } => {
+                Err("WASM index assignment compilation is not implemented yet".to_string())
+            }
+
+            Statement::Struct { name, .. } => Err(format!(
+                "WASM struct compilation is not implemented yet: {}",
+                name
+            )),
+
+            Statement::Enum { name, .. } => Err(format!(
+                "WASM enum compilation is not implemented yet: {}",
+                name
+            )),
+
+            Statement::FieldAssignment { .. } => {
+                Err("WASM field assignment compilation is not implemented yet".to_string())
+            }
+
             Statement::Function { name, .. } => Err(format!(
                 "WASM function compilation is not implemented yet: {}",
                 name
@@ -64,3 +82,5 @@ impl WasmBackend {
         }
     }
 }
+
+use crate::ast::nodes::Statement;

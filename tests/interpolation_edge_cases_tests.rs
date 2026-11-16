@@ -28,6 +28,7 @@ fn test_interpolation_without_surrounding_text() {
                     if source == "name"
             ));
         }
+
         other => panic!("Expected interpolated string, got {:?}", other),
     }
 }
@@ -40,6 +41,7 @@ fn test_consecutive_interpolations() {
         TokenKind::InterpolatedString(parts) => {
             assert_eq!(parts.len(), 2);
         }
+
         other => panic!("Expected interpolated string, got {:?}", other),
     }
 }
@@ -51,33 +53,40 @@ fn test_nested_interpolated_string() {
     let tokens = Lexer::tokenize(source).unwrap();
     let expression = grammar::parse_expression(tokens).unwrap();
 
-    match expression {
+    match &expression {
         Expression::InterpolatedString(outer_segments) => {
             assert_eq!(outer_segments.len(), 2);
 
             assert!(matches!(
-                &outer_segments[0],
+                &outer_segments[0].node,
                 StringSegment::Text(text) if text == "Outer "
             ));
 
-            match &outer_segments[1] {
-                StringSegment::Expression(Expression::InterpolatedString(inner_segments)) => {
-                    assert_eq!(inner_segments.len(), 2);
+            match &outer_segments[1].node {
+                StringSegment::Expression(inner_expression) => match &inner_expression.node {
+                    Expression::InterpolatedString(inner_segments) => {
+                        assert_eq!(inner_segments.len(), 2);
 
-                    assert!(matches!(
-                        &inner_segments[0],
-                        StringSegment::Text(text) if text == "Inner "
-                    ));
+                        assert!(matches!(
+                            &inner_segments[0].node,
+                            StringSegment::Text(text) if text == "Inner "
+                        ));
 
-                    assert!(matches!(
-                        &inner_segments[1],
-                        StringSegment::Expression(
-                            Expression::Identifier(name)
-                        ) if name == "name"
-                    ));
-                }
+                        assert!(matches!(
+                            &inner_segments[1].node,
+                            StringSegment::Expression(expression)
+                                if matches!(
+                                    &expression.node,
+                                    Expression::Identifier(name)
+                                        if name == "name"
+                                )
+                        ));
+                    }
 
-                other => panic!("Expected nested interpolated string, got {:?}", other),
+                    other => panic!("Expected nested interpolated string, got {:?}", other),
+                },
+
+                other => panic!("Expected expression segment, got {:?}", other),
             }
         }
 

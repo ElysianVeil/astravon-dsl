@@ -1,0 +1,349 @@
+
+# ============================================================
+# ASTRAVON DSL — SET TEST SUITE
+# ============================================================
+
+print "====================================";
+print " ASTRAVON SET TEST SUITE";
+print "====================================";
+
+
+# ------------------------------------------------------------
+# 1. INTEGER SETS
+# ------------------------------------------------------------
+
+print "";
+print "1. INTEGER SETS";
+
+let numbers: Set<Int> = {1, 2, 3, 4, 5};
+print numbers;
+
+let duplicate_numbers: Set<Int> = {1, 2, 2, 3, 3, 4, 4, 5};
+print duplicate_numbers;
+
+print "Integer set creation completed";
+
+
+# ------------------------------------------------------------
+# 2. STRING SETS
+# ------------------------------------------------------------
+
+print "";
+print "2. STRING SETS";
+
+let names: Set<String> = {"Ada", "Grace", "Alan"};
+print names;
+
+let duplicate_names: Set<String> = {
+    "Ada",
+    "Grace",
+    "Ada",
+    "Alan",
+    "Grace"
+};
+
+print duplicate_names;
+
+print "String set creation completed";
+
+
+# ------------------------------------------------------------
+# 3. BOOLEAN SETS
+# ------------------------------------------------------------
+
+print "";
+print "3. BOOLEAN SETS";
+
+let boolean_values: Set<Bool> = {true, false, true, false};
+print boolean_values;
+
+
+# ------------------------------------------------------------
+# 4. CHARACTER SETS
+# ------------------------------------------------------------
+
+print "";
+print "4. CHARACTER SETS";
+
+let letters: Set<Char> = {'A', 'B', 'C', 'A', 'B'};
+print letters;
+
+
+# ------------------------------------------------------------
+# 5. EMPTY SETS
+# ------------------------------------------------------------
+
+print "";
+print "5. EMPTY SETS";
+
+let empty_numbers: Set<Int> = {};
+let empty_names: Set<String> = {};
+
+print empty_numbers;
+print empty_names;
+
+
+# ------------------------------------------------------------
+# 6. SET EQUALITY
+# ------------------------------------------------------------
+
+print "";
+print "6. SET EQUALITY";
+
+let first_set: Set<Int> = {1, 2, 3};
+let second_set: Set<Int> = {3, 2, 1};
+let third_set: Set<Int> = {1, 2, 4};
+
+print first_set == second_set;
+print first_set == third_set;
+
+
+# ------------------------------------------------------------
+# 7. MEMBERSHIP
+# ------------------------------------------------------------
+
+print "";
+print "7. MEMBERSHIP";
+
+let values: Set<Int> = {10, 20, 30, 40};
+
+print contains(values, 10);
+print contains(values, 30);
+print contains(values, 99);
+
+
+# ------------------------------------------------------------
+# 8. SETS WITH VARIABLES
+# ------------------------------------------------------------
+
+print "";
+print "8. SETS WITH VARIABLES";
+
+let first = 100;
+let second = 200;
+let third = 300;
+
+let variable_set: Set<Int> = {first, second, third, first};
+
+print variable_set;
+
+
+# ------------------------------------------------------------
+# 9. SET UNIQUENESS
+# ------------------------------------------------------------
+
+print "";
+print "9. SET UNIQUENESS";
+
+let unique_test: Set<Int> = {
+    7, 7, 7,
+    8, 8,
+    9,
+    10, 10
+};
+
+print unique_test;
+
+
+# ------------------------------------------------------------
+# 10. SET INSERTION
+# ------------------------------------------------------------
+
+print "";
+print "10. SET INSERTION";
+
+let insertion_test: Set<Int> = {10, 20, 30};
+
+print insertion_test;
+
+insert(insertion_test, 40);
+print insertion_test;
+
+# Inserting an existing element should not create a duplicate.
+insert(insertion_test, 20);
+print insertion_test;
+
+# Insert into an empty set.
+let newly_created: Set<Int> = {};
+insert(newly_created, 100);
+insert(newly_created, 200);
+
+print newly_created;
+
+
+# ------------------------------------------------------------
+# 11. SET REMOVAL
+# ------------------------------------------------------------
+
+print "";
+print "11. SET REMOVAL";
+
+let removal_test: Set<Int> = {10, 20, 30, 40};
+
+print removal_test;
+
+# Remove an existing element.
+print remove(removal_test, 20);
+print removal_test;
+
+# Attempt to remove an element that does not exist.
+print remove(removal_test, 99);
+print removal_test;
+
+# Remove the remaining elements.
+remove(removal_test, 10);
+remove(removal_test, 30);
+remove(removal_test, 40);
+
+print removal_test;
+
+
+# ------------------------------------------------------------
+# 12. SET UNION
+# ------------------------------------------------------------
+
+print "";
+print "12. SET UNION";
+
+let union_a: Set<Int> = {1, 2, 3, 4};
+let union_b: Set<Int> = {3, 4, 5, 6};
+
+let union_result = union(union_a, union_b);
+
+print union_a;
+print union_b;
+print union_result;
+
+# Union with an empty set.
+let union_empty: Set<Int> = {};
+
+print union(union_a, union_empty);
+
+
+# ------------------------------------------------------------
+# 13. SET INTERSECTION
+# ------------------------------------------------------------
+
+print "";
+print "13. SET INTERSECTION";
+
+let intersection_a: Set<Int> = {1, 2, 3, 4, 5};
+let intersection_b: Set<Int> = {3, 4, 5, 6, 7};
+
+let intersection_result = intersection(
+    intersection_a,
+    intersection_b
+);
+
+print intersection_a;
+print intersection_b;
+print intersection_result;
+
+# Disjoint sets should produce an empty set.
+let disjoint_a: Set<Int> = {1, 2};
+let disjoint_b: Set<Int> = {3, 4};
+
+print intersection(disjoint_a, disjoint_b);
+
+
+# ------------------------------------------------------------
+# 14. SET DIFFERENCE
+# ------------------------------------------------------------
+
+print "";
+print "14. SET DIFFERENCE";
+
+let difference_a: Set<Int> = {1, 2, 3, 4, 5};
+let difference_b: Set<Int> = {3, 4, 5, 6};
+
+let difference_result = difference(
+    difference_a,
+    difference_b
+);
+
+print difference_a;
+print difference_b;
+print difference_result;
+
+# Difference in the opposite direction.
+print difference(difference_b, difference_a);
+
+# A set minus itself should be empty.
+print difference(difference_a, difference_a);
+
+
+# ------------------------------------------------------------
+# 15. SET OPERATIONS WITH STRINGS
+# ------------------------------------------------------------
+
+print "";
+print "15. SET OPERATIONS WITH STRINGS";
+
+let developers_a: Set<String> = {
+    "Ada",
+    "Grace",
+    "Alan"
+};
+
+let developers_b: Set<String> = {
+    "Grace",
+    "Alan",
+    "Dennis"
+};
+
+print union(developers_a, developers_b);
+print intersection(developers_a, developers_b);
+print difference(developers_a, developers_b);
+
+
+# ------------------------------------------------------------
+# 16. SET EQUALITY AFTER MUTATION
+# ------------------------------------------------------------
+
+print "";
+print "16. SET EQUALITY AFTER MUTATION";
+
+let mutable_set: Set<Int> = {1, 2, 3};
+let expected_set: Set<Int> = {1, 2, 3};
+
+print mutable_set == expected_set;
+
+insert(mutable_set, 4);
+
+print mutable_set;
+print mutable_set == expected_set;
+
+remove(mutable_set, 4);
+
+print mutable_set;
+print mutable_set == expected_set;
+
+
+# ------------------------------------------------------------
+# 17. SET MEMBERSHIP AFTER MUTATION
+# ------------------------------------------------------------
+
+print "";
+print "17. SET MEMBERSHIP AFTER MUTATION";
+
+let membership_test: Set<Int> = {10, 20};
+
+print contains(membership_test, 30);
+
+insert(membership_test, 30);
+
+print contains(membership_test, 30);
+
+remove(membership_test, 30);
+
+print contains(membership_test, 30);
+
+
+# ------------------------------------------------------------
+# 18. COMPLETION
+# ------------------------------------------------------------
+
+print "";
+print "====================================";
+print " ASTRAVON SET TESTS COMPLETED";
+print "====================================";
