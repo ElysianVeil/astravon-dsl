@@ -4,7 +4,7 @@
 //! It reads a `.avon` source file, compiles it (or interprets it),
 //! and either executes it on the AVM or outputs bytecode.
 
-use astravon_dsl::{VERSION, compile_source, run_source};
+use astravon_dsl::{VERSION, compile_module_file, compile_source, run_module_file, run_source};
 use std::env;
 use std::fs;
 
@@ -14,7 +14,7 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Astravon DSL v{}", VERSION);
         eprintln!(
-            "Usage: {} <file.avon> [--compile-only] [--output <file>]",
+            "Usage: {} <file.avon> [--compile-only] [--single-file] [--output <file>]",
             args[0]
         );
         std::process::exit(1);
@@ -23,12 +23,14 @@ fn main() {
     // Options
     let mut compile_only = false;
     let mut output_file: Option<String> = None;
+    let mut single_file = false;
 
     // Parse args
     let mut i = 1;
     let mut filename: Option<String> = None;
     while i < args.len() {
         match args[i].as_str() {
+            "--single-file" => single_file = true,
             "--compile-only" => compile_only = true,
             "--output" => {
                 if i + 1 < args.len() {
@@ -57,7 +59,13 @@ fn main() {
     });
 
     if compile_only {
-        match compile_source(&source) {
+        let result = if single_file {
+            compile_source(&source)
+        } else {
+            compile_module_file(&filename)
+        };
+
+        match result {
             Ok(bytecode) => {
                 if let Some(out) = output_file {
                     fs::write(&out, &bytecode).expect("Failed to write bytecode");
@@ -75,8 +83,13 @@ fn main() {
             }
         }
     } else {
-        // Compile and execute.
-        if let Err(e) = run_source(&source) {
+        let result = if single_file {
+            run_source(&source)
+        } else {
+            run_module_file(&filename)
+        };
+
+        if let Err(e) = result {
             eprintln!("❌ Program failed: {}", e);
             std::process::exit(1);
         }

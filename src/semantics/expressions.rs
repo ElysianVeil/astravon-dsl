@@ -6,6 +6,70 @@ use super::errors::{SemanticError, SemanticResult};
 use super::types::Type;
 
 impl Analyzer {
+    /// Converts a dotted identifier/field-access expression into its
+    /// fully qualified name.
+    ///
+    /// Examples:
+    /// - Status                 -> "Status"
+    /// - shared.Status          -> "shared.Status"
+    /// - shared.Status.Active   -> "shared.Status.Active"
+    fn dotted_expression_name(expression: &SpannedExpression) -> Option<String> {
+        match &expression.node {
+            Expression::Identifier(name) => Some(name.clone()),
+
+            Expression::FieldAccess { object, field } => {
+                let prefix = Self::dotted_expression_name(object)?;
+                Some(format!("{}.{}", prefix, field))
+            }
+
+            _ => None,
+        }
+    }
+
+    /// Determines whether a dotted call refers to an enum constructor.
+    ///
+    /// Examples:
+    /// - Result.Ok(...)  -> enum constructor
+    /// - math.add(...)   -> qualified function call
+    fn is_enum_constructor_call(&self, name: &str) -> bool {
+        let Some((enum_name, _)) = name.rsplit_once('.') else {
+            return false;
+        };
+
+        self.get_enum_definition(enum_name).is_some()
+    }
+
+    /// Analyzes a function call using a signature registered
+    /// in another module.
+    ///
+    /// The caller's analyzer evaluates the arguments in its own
+    /// scope, while the supplied signature belongs to the
+    /// original declaring module.
+    pub(super) fn analyze_external_function_call(
+        &mut self,
+        function_name: &str,
+        signature: &super::types::FunctionSignature,
+        arguments: &[SpannedExpression],
+        span: crate::source::SourceSpan,
+    ) -> SemanticResult<Type> {
+        if arguments.len() != signature.parameters.len() {
+            return Err(SemanticError::ArgumentCountMismatch {
+                function: function_name.to_string(),
+                expected: signature.parameters.len(),
+                found: arguments.len(),
+                span,
+            });
+        }
+
+        for (argument, expected_type) in arguments.iter().zip(&signature.parameters) {
+            let found_type = self.analyze_expression_with_expected(argument, expected_type)?;
+
+            Self::check_type_compatibility(expected_type, &found_type, argument.span)?;
+        }
+
+        Ok(signature.return_type.clone())
+    }
+
     /// Infer and validate the type of a set literal.
     pub(super) fn analyze_set_literal(
         &mut self,
@@ -94,17 +158,15 @@ impl Analyzer {
         expected_type: &Type,
     ) -> SemanticResult<Type> {
         match &expression.node {
-            Expression::Call { name, arguments } if name.contains('.') => {
+            Expression::Call { name, arguments } if self.is_enum_constructor_call(name) => {
                 self.analyze_enum_constructor(name, arguments, Some(expected_type), expression.span)
             }
 
-            Expression::FieldAccess { object, field }
-                if matches!(&object.node, Expression::Identifier(_)) =>
-            {
-                if let Expression::Identifier(enum_name) = &object.node {
-                    if self.enums.contains_key(enum_name) {
+            Expression::FieldAccess { object, field } => {
+                if let Some(enum_name) = Self::dotted_expression_name(object) {
+                    if self.get_enum_definition(&enum_name).is_some() {
                         return self.analyze_enum_unit_constructor(
-                            enum_name,
+                            &enum_name,
                             field,
                             Some(expected_type),
                             expression.span,
@@ -155,12 +217,13 @@ impl Analyzer {
             Expression::CharacterLiteral(_) => Ok(Type::Char),
 
             Expression::StructLiteral { name, fields } => {
-                let expected_fields = self.structs.get(name).cloned().ok_or_else(|| {
-                    SemanticError::UnsupportedExpression {
-                        expression: format!("Unknown struct type '{}'", name),
-                        span,
-                    }
-                })?;
+                let expected_fields =
+                    self.get_struct_definition(name).cloned().ok_or_else(|| {
+                        SemanticError::UnsupportedExpression {
+                            expression: format!("Unknown struct type '{}'", name),
+                            span,
+                        }
+                    })?;
 
                 let mut supplied_fields = std::collections::HashSet::new();
 
@@ -212,9 +275,10 @@ impl Analyzer {
             Expression::FieldAccess { object, field } => {
                 // Enum variants use the same dotted syntax as struct field access:
                 // Direction.North
-                if let Expression::Identifier(enum_name) = &object.node {
-                    if self.enums.contains_key(enum_name) {
-                        return self.analyze_enum_unit_constructor(enum_name, field, None, span);
+                // shared.Direction.North
+                if let Some(enum_name) = Self::dotted_expression_name(object) {
+                    if self.get_enum_definition(&enum_name).is_some() {
+                        return self.analyze_enum_unit_constructor(&enum_name, field, None, span);
                     }
                 }
 
@@ -222,8 +286,7 @@ impl Analyzer {
 
                 match object_type {
                     Type::Struct(struct_name) => self
-                        .structs
-                        .get(&struct_name)
+                        .get_struct_definition(&struct_name)
                         .and_then(|layout| layout.get(field))
                         .cloned()
                         .ok_or_else(|| SemanticError::UnsupportedExpression {
@@ -379,7 +442,7 @@ impl Analyzer {
             }
 
             Expression::Call { name, arguments } => {
-                if name.contains('.') {
+                if self.is_enum_constructor_call(name) {
                     self.analyze_enum_constructor(name, arguments, None, span)
                 } else {
                     self.analyze_function_call(name, arguments, span)
@@ -438,6 +501,10 @@ impl Analyzer {
         arguments: &[SpannedExpression],
         call_span: SourceSpan,
     ) -> SemanticResult<Type> {
+        if let Some(signature) = self.external_functions.get(name).cloned() {
+            return self.analyze_external_function_call(name, &signature, arguments, call_span);
+        }
+
         match name {
             "push" => {
                 if arguments.len() != 2 {

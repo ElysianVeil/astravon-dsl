@@ -1,0 +1,13 @@
+module math;
+
+pub fn add(a: Int, b: Int) -> Int {
+    return a + b;
+}
+
+pub fn multiply(a: Int, b: Int) -> Int {
+    return a * b;
+}
+
+pub fn square(value: Int) -> Int {
+    return multiply(value, value);
+}

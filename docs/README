@@ -1,0 +1,23 @@
+docs/
+│
+├── README.md
+│
+├── language/
+│   ├── syntax.md
+│   ├── types.md
+│   ├── semantics.md
+│   ├── error-handling.md
+│   ├── functions.md
+│   ├── collections.md
+│   └── control-flow.md
+│
+├── architecture/
+│   └── design.md
+│
+├── avm/
+│   ├── avm.md
+│   ├── instruction-set.md
+│   ├── bytecode-format.md
+│   └── runtime.md
+│
+└── CHANGELOG.md

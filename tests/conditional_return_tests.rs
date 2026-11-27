@@ -1,5 +1,6 @@
 use astravon_dsl::ast::nodes::{
     Expression, Parameter, Program, SourceLocation, SourceSpan, Spanned, Statement, TypeAnnotation,
+    Visibility,
 };
 use astravon_dsl::semantics::analyzer::{Analyzer, SemanticError};
 
@@ -42,11 +43,14 @@ fn function(body: Vec<Spanned<Statement>>) -> Spanned<Statement> {
         parameters: vec![spanned(parameter("value", TypeAnnotation::Bool))],
         return_type: Some(spanned(TypeAnnotation::Int)),
         body,
+        visibility: Visibility::Private,
     })
 }
 
 fn analyze_function_body(body: Vec<Spanned<Statement>>) -> Result<(), SemanticError> {
     let program = Program {
+        module: None,
+        imports: Vec::new(),
         statements: vec![function(body)],
     };
 
@@ -155,9 +159,12 @@ fn test_void_function_does_not_require_return() {
         body: vec![statement(Statement::Print(expression(
             Expression::StringLiteral("Hello Astravon".to_string()),
         )))],
+        visibility: Visibility::Private,
     });
 
     let program = Program {
+        module: None,
+        imports: Vec::new(),
         statements: vec![display_function],
     };
 

@@ -16,6 +16,7 @@ impl Analyzer {
                 name,
                 type_parameters,
                 variants,
+                ..
             } = &statement.node
             else {
                 continue;
@@ -82,29 +83,36 @@ impl Analyzer {
         Ok(())
     }
 
-    /// Register struct names and resolve their field types.
-    pub(super) fn register_structs(&mut self, program: &Program) -> SemanticResult<()> {
-        // Register names first so structs can refer to types
-        // declared later in the program.
+    /// Register struct names before resolving their fields.
+    ///
+    /// This allows struct declarations to refer to types declared later
+    /// and provides a separate registration stage for multi-module analysis.
+    pub(super) fn register_struct_names(&mut self, program: &Program) -> SemanticResult<()> {
         for statement in &program.statements {
-            if let Statement::Struct { name, .. } = &statement.node {
-                if self.structs.contains_key(name)
-                    || self.enums.contains_key(name)
-                    || self.symbols.contains_key(name)
-                {
-                    return Err(SemanticError::DuplicateVariable {
-                        name: name.clone(),
-                        span: statement.span,
-                    });
-                }
+            let Statement::Struct { name, .. } = &statement.node else {
+                continue;
+            };
 
-                self.structs.insert(name.clone(), HashMap::new());
+            if self.structs.contains_key(name)
+                || self.enums.contains_key(name)
+                || self.symbols.contains_key(name)
+            {
+                return Err(SemanticError::DuplicateVariable {
+                    name: name.clone(),
+                    span: statement.span,
+                });
             }
+
+            self.structs.insert(name.clone(), HashMap::new());
         }
 
-        // Resolve field types after all struct names are known.
+        Ok(())
+    }
+
+    /// Resolve struct field types after all relevant type names are registered.
+    pub(super) fn register_struct_fields(&mut self, program: &Program) -> SemanticResult<()> {
         for statement in &program.statements {
-            let Statement::Struct { name, fields } = &statement.node else {
+            let Statement::Struct { name, fields, .. } = &statement.node else {
                 continue;
             };
 
@@ -168,7 +176,6 @@ impl Analyzer {
             }
 
             let mut parameter_types = Vec::with_capacity(parameters.len());
-
             let mut parameter_names = HashSet::new();
 
             for parameter in parameters {

@@ -21,6 +21,12 @@ pub enum TokenKind {
     Struct,
     Enum,
 
+    // Module system keywords
+    Module,
+    Import,
+    Pub,
+    As,
+
     // Identifiers
     Identifier(String),
 
@@ -162,6 +168,12 @@ impl<'a> Lexer<'a> {
             "return" => TokenKind::Return,
             "struct" => TokenKind::Struct,
             "enum" => TokenKind::Enum,
+
+            // Module system
+            "module" => TokenKind::Module,
+            "import" => TokenKind::Import,
+            "pub" => TokenKind::Pub,
+            "as" => TokenKind::As,
 
             "true" => TokenKind::True,
             "false" => TokenKind::False,

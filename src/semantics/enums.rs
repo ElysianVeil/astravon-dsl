@@ -25,14 +25,13 @@ impl Analyzer {
                     span,
                 })?;
 
-        let definition =
-            self.enums
-                .get(enum_name)
-                .cloned()
-                .ok_or_else(|| SemanticError::UndefinedFunction {
-                    name: name.to_string(),
-                    span,
-                })?;
+        let definition = self
+            .get_enum_definition(enum_name)
+            .cloned()
+            .ok_or_else(|| SemanticError::UndefinedFunction {
+                name: name.to_string(),
+                span,
+            })?;
 
         let payload_types = definition
             .variants
@@ -196,13 +195,12 @@ impl Analyzer {
         expected_type: Option<&Type>,
         span: SourceSpan,
     ) -> SemanticResult<Type> {
-        let definition =
-            self.enums
-                .get(enum_name)
-                .ok_or_else(|| SemanticError::UnsupportedExpression {
-                    expression: format!("Unknown enum '{}'", enum_name),
-                    span,
-                })?;
+        let definition = self.get_enum_definition(enum_name).ok_or_else(|| {
+            SemanticError::UnsupportedExpression {
+                expression: format!("Unknown enum '{}'", enum_name),
+                span,
+            }
+        })?;
 
         let payload = definition.variants.get(variant_name).ok_or_else(|| {
             SemanticError::UnsupportedExpression {
@@ -327,13 +325,12 @@ impl Analyzer {
             }
 
             TypeAnnotation::Generic { name, arguments } => {
-                let definition =
-                    self.enums
-                        .get(name)
-                        .ok_or_else(|| SemanticError::UnsupportedExpression {
-                            expression: format!("Unknown generic enum '{}'", name),
-                            span,
-                        })?;
+                let definition = self.get_enum_definition(name).ok_or_else(|| {
+                    SemanticError::UnsupportedExpression {
+                        expression: format!("Unknown generic enum '{}'", name),
+                        span,
+                    }
+                })?;
 
                 if arguments.len() != definition.type_parameters.len() {
                     return Err(SemanticError::UnsupportedExpression {

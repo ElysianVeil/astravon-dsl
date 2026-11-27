@@ -20,12 +20,19 @@ pub mod declarations;
 pub mod enums;
 pub mod errors;
 pub mod expressions;
+pub mod module_analyzer;
 pub mod patterns;
 pub mod scopes;
 pub mod statements;
 pub mod type_checker;
 pub mod types;
+pub mod visibility;
 
 pub use analyzer::Analyzer;
 pub use errors::{SemanticError, SemanticResult};
+pub use module_analyzer::{
+    DeclarationImportBinding, ImportEnvironment, ImportResolutionError, ModuleImportBinding,
+    ModuleSemanticAnalyzer, ModuleSemanticError, ResolvedDeclaration,
+};
 pub use types::{Symbol, Type};
+pub use visibility::{DeclarationKind, DeclarationMetadata, VisibilityError, VisibilityRegistry};

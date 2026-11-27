@@ -1,0 +1,10 @@
+module geometry;
+
+pub struct Point {
+    x: Int,
+    y: Int
+}
+
+pub fn distance_squared(point: Point) -> Int {
+    return point.x * point.x + point.y * point.y;
+}

@@ -1,10 +1,12 @@
 // src/parser/grammar.rs
 
 use crate::ast::nodes::{
-    BinaryOperator, EnumVariant, Expression, MatchArm, MatchPattern, Parameter, Program, Spanned,
-    SpannedEnumVariant, SpannedExpression, SpannedMatchArm, SpannedMatchPattern, SpannedParameter,
-    SpannedStatement, SpannedStructField, SpannedStructFieldInitializer, SpannedTypeAnnotation,
-    Statement, StringSegment, StructField, StructFieldInitializer, TypeAnnotation, UnaryOperator,
+    BinaryOperator, EnumVariant, Expression, ImportDeclaration, ImportItem, MatchArm, MatchPattern,
+    ModuleDeclaration, ModulePath, Parameter, Program, Spanned, SpannedEnumVariant,
+    SpannedExpression, SpannedImportDeclaration, SpannedMatchArm, SpannedMatchPattern,
+    SpannedModuleDeclaration, SpannedParameter, SpannedStatement, SpannedStructField,
+    SpannedStructFieldInitializer, SpannedTypeAnnotation, Statement, StringSegment, StructField,
+    StructFieldInitializer, TypeAnnotation, UnaryOperator, Visibility,
 };
 
 use crate::lexer::tokenizer::{Lexer, StringPart, Token, TokenKind};
@@ -49,12 +51,49 @@ fn combine_spans(start: SourceSpan, end: SourceSpan) -> SourceSpan {
 }
 
 /// Parse an entire Astravon program.
+///
+/// Grammar:
+///
+/// module path;
+/// import path;
+/// import path as alias;
+/// import path::{item1, item2};
+///
+/// statements...
 pub fn parse_program(tokens: Vec<Token>) -> ParseResult<Program> {
     let mut tokens = TokenStream::new(tokens);
+
+    let mut module: Option<SpannedModuleDeclaration> = None;
+    let mut imports: Vec<SpannedImportDeclaration> = Vec::new();
     let mut statements = Vec::new();
 
     skip_statement_separators(&mut tokens);
 
+    // Optional module declaration.
+    if matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Module)
+    ) {
+        let module_token = tokens.next().unwrap();
+
+        module = Some(parse_module_declaration(&mut tokens, module_token.span)?);
+
+        skip_statement_separators(&mut tokens);
+    }
+
+    // Import declarations must precede executable statements.
+    while matches!(
+        tokens.peek().map(|token| &token.kind),
+        Some(TokenKind::Import)
+    ) {
+        let import_token = tokens.next().unwrap();
+
+        imports.push(parse_import_declaration(&mut tokens, import_token.span)?);
+
+        skip_statement_separators(&mut tokens);
+    }
+
+    // Ordinary statements.
     while !matches!(
         tokens.peek().map(|token| &token.kind),
         Some(TokenKind::Eof) | None
@@ -65,7 +104,246 @@ pub fn parse_program(tokens: Vec<Token>) -> ParseResult<Program> {
         skip_statement_separators(&mut tokens);
     }
 
-    Ok(Program { statements })
+    Ok(Program {
+        module,
+        imports,
+        statements,
+    })
+}
+
+/// Parse a module declaration.
+///
+/// Examples:
+///
+/// module mathematics;
+/// module astravon.mathematics;
+fn parse_module_declaration(
+    tokens: &mut TokenStream,
+    start: SourceSpan,
+) -> ParseResult<SpannedModuleDeclaration> {
+    let path = parse_module_path(tokens)?;
+
+    let end = tokens.last_span().unwrap_or(start);
+
+    Ok(Spanned::new(
+        ModuleDeclaration { path },
+        combine_spans(start, end),
+    ))
+}
+
+/// Parse a dotted module path.
+///
+/// Examples:
+///
+/// mathematics
+/// astravon.mathematics
+/// astravon.core.collections
+fn parse_module_path(tokens: &mut TokenStream) -> ParseResult<ModulePath> {
+    let mut segments = Vec::new();
+
+    match tokens.next() {
+        Some(Token {
+            kind: TokenKind::Identifier(name),
+            ..
+        }) => segments.push(name),
+
+        other => {
+            return Err(unexpected_token(
+                other,
+                Some("module path identifier".into()),
+                Some("module path".into()),
+            ));
+        }
+    }
+
+    while matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::Dot)) {
+        tokens.next();
+
+        match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                ..
+            }) => segments.push(name),
+
+            other => {
+                return Err(unexpected_token(
+                    other,
+                    Some("module path segment after '.'".into()),
+                    Some("module path".into()),
+                ));
+            }
+        }
+    }
+
+    Ok(ModulePath::new(segments))
+}
+
+/// Parse an import declaration.
+///
+/// Examples:
+///
+/// import mathematics;
+/// import astravon.mathematics;
+/// import mathematics as math;
+/// import mathematics::{add, subtract};
+fn parse_import_declaration(
+    tokens: &mut TokenStream,
+    start: SourceSpan,
+) -> ParseResult<SpannedImportDeclaration> {
+    let path = parse_module_path(tokens)?;
+
+    let mut alias = None;
+    let mut items = None;
+
+    // Optional selective import:
+    // import mathematics::{add, subtract};
+    if consume_double_colon(tokens) {
+        expect_symbol_in_context(tokens, '{', "selective import")?;
+
+        let mut imported_items = Vec::new();
+
+        skip_newlines(tokens);
+
+        if matches!(
+            tokens.peek().map(|token| &token.kind),
+            Some(TokenKind::Symbol('}'))
+        ) {
+            return Err(unexpected_peek(
+                tokens,
+                Some("at least one imported item".into()),
+                Some("selective import".into()),
+            ));
+        }
+
+        loop {
+            let (name, item_start) = match tokens.next() {
+                Some(Token {
+                    kind: TokenKind::Identifier(name),
+                    span,
+                    ..
+                }) => (name, span),
+
+                other => {
+                    return Err(unexpected_token(
+                        other,
+                        Some("imported identifier".into()),
+                        Some("selective import".into()),
+                    ));
+                }
+            };
+
+            let item_alias =
+                if matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::As)) {
+                    tokens.next();
+
+                    match tokens.next() {
+                        Some(Token {
+                            kind: TokenKind::Identifier(name),
+                            ..
+                        }) => Some(name),
+
+                        other => {
+                            return Err(unexpected_token(
+                                other,
+                                Some("alias identifier after 'as'".into()),
+                                Some("selective import".into()),
+                            ));
+                        }
+                    }
+                } else {
+                    None
+                };
+
+            let item_end = tokens.last_span().unwrap_or(item_start);
+
+            imported_items.push(Spanned::new(
+                ImportItem {
+                    name,
+                    alias: item_alias,
+                },
+                combine_spans(item_start, item_end),
+            ));
+
+            skip_newlines(tokens);
+
+            match tokens.peek().map(|token| &token.kind) {
+                Some(TokenKind::Symbol(',')) => {
+                    tokens.next();
+                    skip_newlines(tokens);
+                }
+
+                Some(TokenKind::Symbol('}')) => break,
+
+                _ => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("',' or '}' after imported item".into()),
+                        Some("selective import".into()),
+                    ));
+                }
+            }
+        }
+
+        expect_symbol(tokens, '}')?;
+
+        items = Some(imported_items);
+    }
+    // Optional module alias:
+    // import mathematics as math;
+    else if matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::As)) {
+        tokens.next();
+
+        match tokens.next() {
+            Some(Token {
+                kind: TokenKind::Identifier(name),
+                ..
+            }) => alias = Some(name),
+
+            other => {
+                return Err(unexpected_token(
+                    other,
+                    Some("module alias after 'as'".into()),
+                    Some("import declaration".into()),
+                ));
+            }
+        }
+    }
+
+    let end = tokens.last_span().unwrap_or(start);
+
+    Ok(Spanned::new(
+        ImportDeclaration { path, alias, items },
+        combine_spans(start, end),
+    ))
+}
+
+/// Consume the selective-import separator `::`.
+///
+/// Supports either a dedicated `Operator("::")` token
+/// or two consecutive colon symbols.
+fn consume_double_colon(tokens: &mut TokenStream) -> bool {
+    match tokens.peek().map(|token| &token.kind) {
+        Some(TokenKind::Operator(operator)) if operator == "::" => {
+            tokens.next();
+            true
+        }
+
+        Some(TokenKind::Symbol(':')) => {
+            tokens.next();
+
+            if matches!(
+                tokens.peek().map(|token| &token.kind),
+                Some(TokenKind::Symbol(':'))
+            ) {
+                tokens.next();
+                true
+            } else {
+                false
+            }
+        }
+
+        _ => false,
+    }
 }
 
 pub fn parse_expression(tokens: Vec<Token>) -> ParseResult<Expression> {
@@ -120,11 +398,42 @@ fn parse_statement(tokens: &mut TokenStream) -> ParseResult<SpannedStatement> {
             Statement::Print(expression)
         }
 
-        TokenKind::Fn => parse_function_statement(tokens)?,
+        TokenKind::Fn => parse_function_statement(tokens, Visibility::Private)?,
 
-        TokenKind::Struct => parse_struct_statement(tokens)?,
+        TokenKind::Struct => parse_struct_statement(tokens, Visibility::Private)?,
 
-        TokenKind::Enum => parse_enum_statement(tokens)?,
+        TokenKind::Enum => parse_enum_statement(tokens, Visibility::Private)?,
+
+        TokenKind::Pub => {
+            let declaration = match tokens.next() {
+                Some(declaration) => declaration,
+
+                None => {
+                    return Err(unexpected_peek(
+                        tokens,
+                        Some("function, struct, or enum after 'pub'".into()),
+                        Some("public declaration".into()),
+                    ));
+                }
+            };
+
+            match declaration.kind {
+                TokenKind::Fn => parse_function_statement(tokens, Visibility::Public)?,
+
+                TokenKind::Struct => parse_struct_statement(tokens, Visibility::Public)?,
+
+                TokenKind::Enum => parse_enum_statement(tokens, Visibility::Public)?,
+
+                other => {
+                    return Err(unexpected_kind(
+                        &other,
+                        Some("function, struct, or enum after 'pub'".into()),
+                        Some("public declaration".into()),
+                        declaration.span,
+                    ));
+                }
+            }
+        }
 
         TokenKind::Return => parse_return_statement(tokens)?,
 
@@ -224,7 +533,10 @@ fn parse_statement(tokens: &mut TokenStream) -> ParseResult<SpannedStatement> {
 /// fn add(a: Int, b: Int) -> Int {
 ///     return a + b;
 /// }
-fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
+fn parse_function_statement(
+    tokens: &mut TokenStream,
+    visibility: Visibility,
+) -> ParseResult<Statement> {
     let name = match tokens.next() {
         Some(Token {
             kind: TokenKind::Identifier(name),
@@ -337,6 +649,7 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
         parameters,
         return_type,
         body,
+        visibility,
     })
 }
 
@@ -349,7 +662,10 @@ fn parse_function_statement(tokens: &mut TokenStream) -> ParseResult<Statement> 
 ///     age: Int,
 ///     active: Bool
 /// }
-fn parse_struct_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
+fn parse_struct_statement(
+    tokens: &mut TokenStream,
+    visibility: Visibility,
+) -> ParseResult<Statement> {
     let name = match tokens.next() {
         Some(Token {
             kind: TokenKind::Identifier(name),
@@ -428,7 +744,11 @@ fn parse_struct_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
 
     expect_symbol(tokens, '}')?;
 
-    Ok(Statement::Struct { name, fields })
+    Ok(Statement::Struct {
+        name,
+        fields,
+        visibility,
+    })
 }
 
 /// Parse an enum declaration.
@@ -449,7 +769,10 @@ fn parse_struct_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
 ///     Ok(T),
 ///     Err(E)
 /// }
-fn parse_enum_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
+fn parse_enum_statement(
+    tokens: &mut TokenStream,
+    visibility: Visibility,
+) -> ParseResult<Statement> {
     let name = match tokens.next() {
         Some(Token {
             kind: TokenKind::Identifier(name),
@@ -660,6 +983,7 @@ fn parse_enum_statement(tokens: &mut TokenStream) -> ParseResult<Statement> {
         name,
         type_parameters,
         variants,
+        visibility,
     })
 }
 
@@ -1125,31 +1449,46 @@ fn parse_match_pattern_atom(tokens: &mut TokenStream) -> ParseResult<SpannedMatc
 
         TokenKind::Identifier(name) => {
             match tokens.peek().map(|token| &token.kind) {
-                // Qualified enum pattern: Direction.North
+                // Qualified enum patterns:
+                //
+                // Direction.North
+                // Result.Ok(value)
+                // math.Result.Ok(value)
+                // astravon.math.Result.Ok(value)
                 Some(TokenKind::Dot) => {
-                    tokens.next();
+                    let mut segments = vec![name];
 
-                    let variant_token = match tokens.next() {
-                        Some(Token {
-                            kind: TokenKind::Identifier(variant),
-                            span,
-                            ..
-                        }) => (variant, span),
+                    while matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::Dot)) {
+                        tokens.next();
 
-                        other => {
-                            return Err(unexpected_token(
-                                other,
-                                Some("enum variant after '.'".into()),
-                                Some("qualified enum match pattern".into()),
-                            ));
+                        match tokens.next() {
+                            Some(Token {
+                                kind: TokenKind::Identifier(segment),
+                                ..
+                            }) => segments.push(segment),
+
+                            other => {
+                                return Err(unexpected_token(
+                                    other,
+                                    Some("identifier after '.'".into()),
+                                    Some("qualified enum match pattern".into()),
+                                ));
+                            }
                         }
-                    };
+                    }
+
+                    if segments.len() < 2 {
+                        unreachable!("qualified enum pattern must contain at least two segments");
+                    }
+
+                    let variant = segments.pop().unwrap();
+                    let enum_name = segments.join(".");
 
                     let payload = parse_optional_match_payload(tokens)?;
 
                     MatchPattern::EnumVariant {
-                        enum_name: Some(name),
-                        variant: variant_token.0,
+                        enum_name: Some(enum_name),
+                        variant,
                         payload,
                     }
                 }
@@ -1757,6 +2096,38 @@ fn parse_type_annotation(tokens: &mut TokenStream) -> ParseResult<SpannedTypeAnn
                 }
 
                 _ => {
+                    // Collect a possibly qualified type name.
+                    //
+                    // Examples:
+                    // Vector
+                    // geo.Vector
+                    // astravon.geometry.Vector
+
+                    let mut segments = vec![name];
+
+                    while matches!(tokens.peek().map(|token| &token.kind), Some(TokenKind::Dot)) {
+                        tokens.next();
+
+                        match tokens.next() {
+                            Some(Token {
+                                kind: TokenKind::Identifier(segment),
+                                ..
+                            }) => segments.push(segment),
+
+                            other => {
+                                return Err(unexpected_token(
+                                    other,
+                                    Some("type name after '.'".into()),
+                                    Some("qualified type annotation".into()),
+                                ));
+                            }
+                        }
+                    }
+
+                    let qualified = segments.len() > 1;
+
+                    let type_name = segments.join(".");
+
                     if matches!(
                         tokens.peek().map(|token| &token.kind),
                         Some(TokenKind::Operator(operator)) if operator == "<"
@@ -1799,9 +2170,19 @@ fn parse_type_annotation(tokens: &mut TokenStream) -> ParseResult<SpannedTypeAnn
                             }
                         }
 
-                        TypeAnnotation::Generic { name, arguments }
+                        // Generic names can also be qualified:
+                        // geo.Option<Int>
+                        TypeAnnotation::Generic {
+                            name: type_name,
+                            arguments,
+                        }
+                    } else if qualified {
+                        let name = segments.last().unwrap().clone();
+                        let module = ModulePath::new(segments[..segments.len() - 1].to_vec());
+
+                        TypeAnnotation::Qualified { module, name }
                     } else {
-                        TypeAnnotation::Named(name)
+                        TypeAnnotation::Named(type_name)
                     }
                 }
             }
@@ -1917,6 +2298,34 @@ fn parse_expression_bp_from_left(
             }
 
             continue;
+        }
+
+        // Qualified struct construction:
+        //
+        // Vector { x: 1.0 }
+        // geo.Vector { x: 1.0 }
+        // astravon.geometry.Vector { x: 1.0 }
+        if matches!(
+            tokens.peek().map(|token| &token.kind),
+            Some(TokenKind::Symbol('{'))
+        ) {
+            if let Some(name) = expression_to_call_name(&left.node) {
+                if matches!(left.node, Expression::FieldAccess { .. }) && is_struct_literal(tokens)
+                {
+                    let construction_start = left.span;
+
+                    let expression = parse_struct_literal(name, tokens)?;
+
+                    let construction_end = tokens.last_span().unwrap_or(construction_start);
+
+                    left = Spanned::new(
+                        expression,
+                        combine_spans(construction_start, construction_end),
+                    );
+
+                    continue;
+                }
+            }
         }
 
         // Collection indexing has higher precedence than binary operators.

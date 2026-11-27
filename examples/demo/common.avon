@@ -1,0 +1,11 @@
+module common;
+
+pub enum Status {
+    Active,
+    Inactive
+}
+
+pub enum Result {
+    Success(Int),
+    Failure(Int)
+}

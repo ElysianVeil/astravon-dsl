@@ -52,6 +52,27 @@ impl EnumRegistry {
     }
 }
 
+/// Converts a dotted field-access expression into its full name.
+///
+/// Examples:
+/// Status.Active       -> Some("Status.Active")
+/// shared.Status       -> Some("shared.Status")
+/// shared.Status.Active -> Some("shared.Status.Active")
+///
+/// Returns None when the expression is not a dotted identifier path.
+fn dotted_expression_name(expression: &SpannedExpression) -> Option<String> {
+    match &expression.node {
+        Expression::Identifier(name) => Some(name.clone()),
+
+        Expression::FieldAccess { object, field } => {
+            let prefix = dotted_expression_name(object)?;
+            Some(format!("{}.{}", prefix, field))
+        }
+
+        _ => None,
+    }
+}
+
 /// Generate AVM instructions from an Astravon AST.
 pub fn compile_program(program: &Program) -> CompileResult<Vec<OpCode>> {
     let mut instructions = Vec::new();
@@ -1205,14 +1226,17 @@ fn compile_expression(
         }
 
         Expression::FieldAccess { object, field } => {
-            if let Expression::Identifier(enum_name) = &object.node {
-                if enum_names.contains(enum_name) {
-                    instructions.push(OpCode::CreateEnum {
-                        enum_name: enum_name.clone(),
-                        variant: field.clone(),
-                        payload_count: 0,
-                    });
-                    return Ok(());
+            if let Some(full_name) = dotted_expression_name(expression) {
+                if let Some((enum_name, variant)) = full_name.rsplit_once('.') {
+                    if enum_names.contains(enum_name) {
+                        instructions.push(OpCode::CreateEnum {
+                            enum_name: enum_name.to_string(),
+                            variant: variant.to_string(),
+                            payload_count: 0,
+                        });
+
+                        return Ok(());
+                    }
                 }
             }
 
@@ -1236,7 +1260,7 @@ fn compile_expression(
 
         Expression::Call { name, arguments } => {
             // Qualified enum constructors, e.g. Option.Some(42).
-            if let Some((enum_name, variant)) = name.split_once('.') {
+            if let Some((enum_name, variant)) = name.rsplit_once('.') {
                 if enum_names.contains(enum_name) {
                     for argument in arguments {
                         compile_expression(argument, instructions, unresolved_calls, enum_names)?;

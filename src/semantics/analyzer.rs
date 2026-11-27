@@ -17,6 +17,7 @@ pub struct Analyzer {
 
     /// Registered function signatures.
     pub(super) functions: HashMap<String, FunctionSignature>,
+    pub(super) external_functions: HashMap<String, FunctionSignature>,
 
     /// Local variable scopes.
     pub(super) scopes: Vec<HashMap<String, Symbol>>,
@@ -29,6 +30,9 @@ pub struct Analyzer {
     pub(super) structs: HashMap<String, HashMap<String, Type>>,
 
     pub(super) enums: HashMap<String, EnumDefinition>,
+
+    pub(super) external_structs: HashMap<String, HashMap<String, Type>>,
+    pub(super) external_enums: HashMap<String, EnumDefinition>,
 }
 
 impl Analyzer {
@@ -37,37 +41,72 @@ impl Analyzer {
         Self {
             symbols: HashMap::new(),
             functions: HashMap::new(),
+            external_functions: HashMap::new(),
             scopes: Vec::new(),
             current_return_type: None,
             loop_depth: 0,
             structs: HashMap::new(),
             enums: HashMap::new(),
+            external_structs: HashMap::new(),
+            external_enums: HashMap::new(),
         }
     }
 
-    /// Analyze an entire program.
-    pub fn analyze_program(&mut self, program: &Program) -> SemanticResult<()> {
-        // Register every declaration before analyzing expressions.
-        // This permits forward calls and recursion.
+    /// Register declarations that establish the available types.
+    pub(super) fn register_type_declarations(&mut self, program: &Program) -> SemanticResult<()> {
         self.register_enums(program)?;
-        self.register_structs(program)?;
+        self.register_struct_names(program)?;
+
+        Ok(())
+    }
+
+    /// Register declarations that depend on the available types.
+    pub(super) fn register_dependent_declarations(
+        &mut self,
+        program: &Program,
+    ) -> SemanticResult<()> {
+        self.register_struct_fields(program)?;
         self.register_functions(program)?;
 
-        // Analyze global statements first.
-        // Function bodies are analyzed after global declarations exist.
+        Ok(())
+    }
+
+    /// Register all declarations for a single-module program.
+    pub(super) fn register_program_declarations(
+        &mut self,
+        program: &Program,
+    ) -> SemanticResult<()> {
+        self.register_type_declarations(program)?;
+        self.register_dependent_declarations(program)?;
+
+        Ok(())
+    }
+
+    /// Performs semantic analysis on a complete single-module program.
+    pub fn analyze_program(&mut self, program: &Program) -> SemanticResult<()> {
+        self.register_program_declarations(program)?;
+        self.analyze_registered_program(program)?;
+
+        Ok(())
+    }
+
+    /// Analyzes a program whose declarations have already been registered.
+    pub(super) fn analyze_registered_program(&mut self, program: &Program) -> SemanticResult<()> {
+        // Analyze non-function statements first.
         for statement in &program.statements {
             if !matches!(&statement.node, Statement::Function { .. }) {
                 self.analyze_statement(statement)?;
             }
         }
 
-        // Analyze function bodies.
+        // Analyze function bodies after declarations have been registered.
         for statement in &program.statements {
             if let Statement::Function {
                 name,
                 parameters,
                 return_type,
                 body,
+                ..
             } = &statement.node
             {
                 self.analyze_function(name, parameters, return_type, body, statement.span)?;
@@ -75,6 +114,20 @@ impl Analyzer {
         }
 
         Ok(())
+    }
+
+    /// Retrieve a struct definition from local or imported declarations.
+    pub(super) fn get_struct_definition(&self, name: &str) -> Option<&HashMap<String, Type>> {
+        self.structs
+            .get(name)
+            .or_else(|| self.external_structs.get(name))
+    }
+
+    /// Retrieve an enum definition from local or imported declarations.
+    pub(super) fn get_enum_definition(&self, name: &str) -> Option<&EnumDefinition> {
+        self.enums
+            .get(name)
+            .or_else(|| self.external_enums.get(name))
     }
 }
 

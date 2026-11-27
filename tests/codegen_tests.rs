@@ -10,6 +10,8 @@ fn test_llvm_ir_generation() {
     let statement_span = SourceSpan::new(SourceLocation::new(1, 1), SourceLocation::new(1, 25));
 
     let ast = Program {
+        module: None,
+        imports: Vec::new(),
         statements: vec![Spanned::new(
             Statement::Print(Spanned::new(
                 Expression::StringLiteral("Hello Astravon!".to_string()),

@@ -1,0 +1,98 @@
+module main;
+
+import math as mathematics;
+import math::{add as combine, square};
+import geometry::{Point, distance_squared};
+import common::{Status, Result};
+import utilities as utils;
+
+# --------------------------------------------------
+# 1. Whole-module import
+# --------------------------------------------------
+
+let addition = mathematics.add(10, 20);
+let multiplication = mathematics.multiply(5, 6);
+
+# --------------------------------------------------
+# 2. Selective imports and aliases
+# --------------------------------------------------
+
+let combined = combine(15, 27);
+let squared = square(8);
+
+# --------------------------------------------------
+# 3. Imported struct construction
+# --------------------------------------------------
+
+let point = Point {
+    x: 3,
+    y: 4
+};
+
+let point_distance = distance_squared(point);
+
+# --------------------------------------------------
+# 4. Imported enum construction
+# --------------------------------------------------
+
+let status = Status.Active;
+
+let status_result = match status {
+    Status.Active => 1,
+    Status.Inactive => 0
+};
+
+# --------------------------------------------------
+# 5. Enum payload construction and matching
+# --------------------------------------------------
+
+let operation = Result.Success(42);
+
+let operation_result = match operation {
+    Result.Success(value) => value,
+    Result.Failure(error) => error
+};
+
+# --------------------------------------------------
+# 6. Transitive module function call
+# --------------------------------------------------
+
+let utility_result = utils.calculate_total(100, 200);
+
+# --------------------------------------------------
+# 7. Imported enum used through another module
+# --------------------------------------------------
+
+let active_result = utils.is_active(Status.Active);
+
+# --------------------------------------------------
+# 8. Display results
+# --------------------------------------------------
+
+print "========== ASTRAVON DSL DEMO ==========";
+
+print "1. Whole-module imports:";
+print addition;
+print multiplication;
+
+print "2. Selective imports and aliases:";
+print combined;
+print squared;
+
+print "3. Imported struct:";
+print point_distance;
+
+print "4. Imported enum:";
+print status_result;
+
+print "5. Enum payload:";
+print operation_result;
+
+print "6. Transitive module call:";
+print utility_result;
+
+print "7. Imported enum across modules:";
+print active_result;
+
+print "=======================================";
+print "Demo completed successfully!";

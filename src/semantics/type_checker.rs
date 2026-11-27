@@ -142,13 +142,12 @@ impl Analyzer {
             }
 
             TypeAnnotation::Generic { name, arguments } => {
-                let definition =
-                    self.enums
-                        .get(name)
-                        .ok_or_else(|| SemanticError::UnsupportedExpression {
-                            expression: format!("Unknown generic enum '{}'", name),
-                            span,
-                        })?;
+                let definition = self.get_enum_definition(name).ok_or_else(|| {
+                    SemanticError::UnsupportedExpression {
+                        expression: format!("Unknown generic enum '{}'", name),
+                        span,
+                    }
+                })?;
 
                 if arguments.len() != definition.type_parameters.len() {
                     return Err(SemanticError::UnsupportedExpression {
@@ -183,10 +182,26 @@ impl Analyzer {
                 })
             }
 
+            TypeAnnotation::Qualified { module, name } => {
+                let qualified_name = format!("{}.{}", module.as_string(), name);
+
+                if self.get_struct_definition(&qualified_name).is_some() {
+                    Ok(Type::Struct(qualified_name))
+                } else if self.get_enum_definition(&qualified_name).is_some() {
+                    Ok(Type::Enum(qualified_name))
+                } else {
+                    // Use the same unknown-type error handling as TypeAnnotation::Named.
+                    Err(SemanticError::UnsupportedExpression {
+                        expression: format!("Unknown type annotation '{}'", name),
+                        span,
+                    })
+                }
+            }
+
             TypeAnnotation::Named(name) => {
-                if self.structs.contains_key(name) {
+                if self.get_struct_definition(name).is_some() {
                     Ok(Type::Struct(name.clone()))
-                } else if let Some(definition) = self.enums.get(name) {
+                } else if let Some(definition) = self.get_enum_definition(name) {
                     if !definition.type_parameters.is_empty() {
                         return Err(SemanticError::UnsupportedExpression {
                             expression: format!(
@@ -273,13 +288,12 @@ impl Analyzer {
             }
 
             TypeAnnotation::Generic { name, arguments } => {
-                let definition =
-                    self.enums
-                        .get(name)
-                        .ok_or_else(|| SemanticError::UnsupportedExpression {
-                            expression: format!("Unknown generic enum '{}'", name),
-                            span,
-                        })?;
+                let definition = self.get_enum_definition(name).ok_or_else(|| {
+                    SemanticError::UnsupportedExpression {
+                        expression: format!("Unknown generic enum '{}'", name),
+                        span,
+                    }
+                })?;
 
                 if arguments.len() != definition.type_parameters.len() {
                     return Err(SemanticError::UnsupportedExpression {

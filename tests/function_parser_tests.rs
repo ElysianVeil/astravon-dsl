@@ -21,6 +21,7 @@ fn test_parse_function_declaration() {
             parameters,
             return_type,
             body,
+            ..
         } => {
             assert_eq!(name, "add");
             assert_eq!(parameters.len(), 2);

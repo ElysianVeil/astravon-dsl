@@ -87,7 +87,11 @@ fn assignment(name: &str, value: Spanned<Expression>) -> Spanned<Statement> {
 }
 
 fn program(statements: Vec<Spanned<Statement>>) -> Program {
-    Program { statements }
+    Program {
+        module: None,
+        imports: Vec::new(),
+        statements,
+    }
 }
 
 // ============================================

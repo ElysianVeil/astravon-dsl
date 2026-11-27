@@ -541,3 +541,13 @@ let missing = None;
 - Generic type parameters.
 - Safe unwrapping and matching.
 - Error propagation.
+
+Stage	Deliverable
+5.1	Module and import AST
+5.2	Lexer keywords and parser support
+5.3	Module file resolver and loader
+5.4	Module registry and dependency graph
+5.5	Public/private symbol visibility
+5.6	Cross-module semantic resolution
+5.7	Cross-module function and type references
+5.8	AVM integration and execution tests
